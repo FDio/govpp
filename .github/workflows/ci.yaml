@@ -38,7 +38,7 @@ jobs:
     name: "Lint Markdown"
     runs-on: ubuntu-latest
     steps:
-      - uses: DavidAnson/markdownlint-cli2-action@21c1be1b93ad9ed58fa840aacc3f279cde2a72ff # v24.2.0
+      - uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
           fix: true
           globs: '**/*.md'
@@ -47,7 +47,7 @@ jobs:
     name: "Check go.mod"
     strategy:
       matrix:
-        go: [ '1.26.1' ]
+        go: [ '1.27.5' ]
     runs-on: ubuntu-latest
     steps:
       - name: "Checkout"
@@ -76,7 +76,7 @@ jobs:
     name: "Check generated binapi"
     strategy:
       matrix:
-        go: [ '1.26.1' ]
+        go: [ '1.27.5' ]
     env:
       VERSION: v0.13.0
     runs-on: ubuntu-latest
@@ -103,7 +103,7 @@ jobs:
     name: "Build and test"
     strategy:
       matrix:
-        go: [ '1.26.1' ]
+        go: [ '1.27.5' ]
         os: [ ubuntu-latest ]
     runs-on: ${{ matrix.os }}
     steps:
@@ -121,7 +121,7 @@ jobs:
       - name: "Setup gotestsum"
         uses: autero1/action-gotestsum@7263b9d73912eec65f46337689e59fac865c425f # v2.0.0
         with:
-          gotestsum_version: 1.11.0
+          gotestsum_version: 1.13.0
 
       - name: "Go Build"
         run: go build -v ./...
@@ -139,7 +139,7 @@ jobs:
     name: "GolangCI"
     strategy:
       matrix:
-        go: [ '1.26.1' ]
+        go: [ '1.27.5' ]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -159,4 +159,4 @@ jobs:
       - name: "Run golangci"
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9; docs: https://github.com/golangci/golangci-lint-action
         with:
-          version: latest
+          version: '2.15.0'

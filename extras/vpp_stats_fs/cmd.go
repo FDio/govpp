@@ -33,8 +33,8 @@ import (
 	"strings"
 	"syscall"
 
-	"git.fd.io/govpp.git/adapter/statsclient"
-	"git.fd.io/govpp.git/core"
+	"go.fd.io/govpp/adapter/statsclient"
+	"go.fd.io/govpp/core"
 	"github.com/hanwen/go-fuse/v2/fs"
 )
 
