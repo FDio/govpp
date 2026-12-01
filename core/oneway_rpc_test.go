@@ -13,49 +13,52 @@ import (
 )
 
 func TestOneWayRPCReleasesChannelOnSendError(t *testing.T) {
-	sendErr := errors.New("transport send failed")
-	transport := &oneWayFailingAdapter{VppAdapter: mock.NewVppAdapter(), err: sendErr}
-	conn, err := Connect(transport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Disconnect)
-	client := memclnt.NewServiceClient(conn)
 	rpcs := []struct {
 		name string
-		call func() error
+		call func(memclnt.RPCService) error
 	}{
-		{"MemclntReadTimeout", func() error {
+		{"MemclntReadTimeout", func(client memclnt.RPCService) error {
 			return client.MemclntReadTimeout(context.Background(), &memclnt.MemclntReadTimeout{})
 		}},
-		{"MemclntRxThreadSuspend", func() error {
+		{"MemclntRxThreadSuspend", func(client memclnt.RPCService) error {
 			return client.MemclntRxThreadSuspend(context.Background(), &memclnt.MemclntRxThreadSuspend{})
 		}},
-		{"RxThreadExit", func() error {
+		{"RxThreadExit", func(client memclnt.RPCService) error {
 			return client.RxThreadExit(context.Background(), &memclnt.RxThreadExit{})
 		}},
-		{"TracePluginMsgIds", func() error {
+		{"TracePluginMsgIds", func(client memclnt.RPCService) error {
 			return client.TracePluginMsgIds(context.Background(), &memclnt.TracePluginMsgIds{})
 		}},
 	}
 
-	// A Close call alone does not prove that the ID became available again.
-	state := func() (int, int) {
-		conn.channelsLock.RLock()
-		active := len(conn.channels)
-		conn.channelsLock.RUnlock()
-		conn.channelIdPool.lock.Lock()
-		free := len(conn.channelIdPool.ids)
-		conn.channelIdPool.lock.Unlock()
-		return active, free
-	}
-	activeBefore, freeBefore := state()
 	for _, rpc := range rpcs {
 		t.Run(rpc.name, func(t *testing.T) {
+			// One leaking method must not make unrelated cases fail.
+			sendErr := errors.New("transport send failed")
+			transport := &oneWayFailingAdapter{VppAdapter: mock.NewVppAdapter(), err: sendErr}
+			conn, err := Connect(transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(conn.Disconnect)
+			client := memclnt.NewServiceClient(conn)
+
+			// A Close call alone does not prove that the ID became available again.
+			state := func() (int, int) {
+				conn.channelsLock.RLock()
+				active := len(conn.channels)
+				conn.channelsLock.RUnlock()
+				conn.channelIdPool.lock.Lock()
+				free := len(conn.channelIdPool.ids)
+				conn.channelIdPool.lock.Unlock()
+				return active, free
+			}
+			activeBefore, freeBefore := state()
+
 			// Small leaks add up and can eventually block unrelated RPC calls.
 			for i := 0; i < 8; i++ {
 				// Releasing resources must not hide the original transport failure.
-				if err := rpc.call(); err != sendErr {
+				if err := rpc.call(client); err != sendErr {
 					t.Fatalf("error = %v, want the original transport error %v", err, sendErr)
 				}
 				active, free := state()
