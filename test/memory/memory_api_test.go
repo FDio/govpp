@@ -33,19 +33,6 @@ import (
 
 var apiNum = flag.Uint("api-num", 0, "Custom number API to test")
 
-// metric names
-const (
-	totalAlloc = "Total alloc"
-	memFreed   = "Memory freed"
-	heapAlloc  = "Heap alloc"
-	objAlloc   = "Objects alloc"
-	objFreed   = "Objects freed"
-	objRemain  = "Objects remain"
-	msgRate    = "Message rate"
-	numGo      = "Num goroutines"
-	duration   = "Duration"
-)
-
 // metric samples
 const (
 	heapBytesAllocs  = "/gc/heap/allocs:bytes"
@@ -176,24 +163,25 @@ func testAPICalls(name string, repeats uint, m *metrics, samples []namedSample, 
 	m.metricsByName[msgRate] = metric{value: uint64(int(float64(repeats) / d.Seconds()))}
 
 	defer m.print()
-	return m.diff(metricsBefore)
+	pass = m.diff(metricsBefore)
+	if !pass {
+		// The summary shows totals, so include the inputs used by the check.
+		// Raw values help tell real growth from an invalid counter decrease.
+		fmt.Println("Memory check failed; raw values (bytes or object counts):")
+		for _, name := range m.names {
+			entry := m.metricsByName[name]
+			if entry.max > 0 {
+				fmt.Printf("metric=%q before=%d after=%d limit=%d\n",
+					name, metricsBefore.metricsByName[name].value, entry.value, entry.max)
+			}
+		}
+	}
+	return pass
 }
 
 type namedSample struct {
 	name   string
 	sample runtimeMetrics.Sample
-}
-
-type metric struct {
-	value uint64
-	max   uint64
-}
-
-// memMetrics is a list of metrics relevant to the memory test. Metrics suffixed with 'Max' can be pre-defined
-// to serve as test criteria (these are not filled during 'readMetrics()').
-type metrics struct {
-	names         []string
-	metricsByName map[string]metric
 }
 
 // readMetrics populates memory metrics
@@ -216,18 +204,6 @@ func (m *metrics) readMetrics(namedSamples []namedSample) {
 	// other metrics that were not directly read from samples
 	heapAllocVal := m.metricsByName[totalAlloc].value - m.metricsByName[memFreed].value
 	m.metricsByName[heapAlloc] = metric{value: heapAllocVal, max: m.metricsByName[heapAlloc].max}
-}
-
-// compares metrics with another metric snapshot taken earlier. Calculates difference between those
-// and for selected metrics evaluates pass/fail criteria
-func (m *metrics) diff(before *metrics) (pass bool) {
-	pass = true
-	for name, entry := range m.metricsByName {
-		if entry.max > 0 && entry.value-before.metricsByName[name].value > entry.max {
-			pass = false
-		}
-	}
-	return
 }
 
 func (m *metrics) print() {
