@@ -33,6 +33,21 @@ import (
 
 var apiNum = flag.Uint("api-num", 0, "Custom number API to test")
 
+// The benchmark and its tests must use the same comparison rules.
+// Keep the helpers with the benchmark; unit tests use this same package.
+// Shared labels also keep the measured values and their limits linked by name.
+const (
+	totalAlloc = "Total alloc"
+	memFreed   = "Memory freed"
+	heapAlloc  = "Heap alloc"
+	objAlloc   = "Objects alloc"
+	objFreed   = "Objects freed"
+	objRemain  = "Objects remain"
+	msgRate    = "Message rate"
+	numGo      = "Num goroutines"
+	duration   = "Duration"
+)
+
 // metric samples
 const (
 	heapBytesAllocs  = "/gc/heap/allocs:bytes"
@@ -199,6 +214,18 @@ type namedSample struct {
 	sample runtimeMetrics.Sample
 }
 
+// Keep the raw value so a failure report can show the original measurement.
+type metric struct {
+	value uint64
+	max   uint64 // Zero disables the limit, as in the original benchmark.
+}
+
+// metrics holds the benchmark snapshots and optional growth limits.
+type metrics struct {
+	names         []string
+	metricsByName map[string]metric
+}
+
 // readMetrics populates memory metrics
 func (m *metrics) readMetrics(namedSamples []namedSample) {
 	if m.metricsByName == nil {
@@ -219,6 +246,43 @@ func (m *metrics) readMetrics(namedSamples []namedSample) {
 	// other metrics that were not directly read from samples
 	heapAllocVal := m.metricsByName[totalAlloc].value - m.metricsByName[memFreed].value
 	m.metricsByName[heapAlloc] = metric{value: heapAllocVal, max: m.metricsByName[heapAlloc].max}
+}
+
+// diff checks growth since the baseline, not the total process memory.
+// A release by GC must not look like huge growth after unsigned subtraction.
+// The snapshots stay unchanged so later reports can explain a failure.
+func (m *metrics) diff(before *metrics) (pass bool) {
+	pass = true
+
+	for name, entry := range m.metricsByName {
+
+		// Do not introduce checks for metrics that have no configured limit.
+		if entry.max == 0 {
+			continue
+		}
+
+		previous := before.metricsByName[name].value
+
+		if entry.value < previous {
+
+			// GC can lower live heap and object counts. A fall alone must not
+			// fail the check. Other counters cannot undo past allocations,
+			// so accepting their decrease would hide invalid measurements.
+			if name != heapAlloc && name != objRemain {
+				pass = false
+			}
+
+			continue
+		}
+
+		// Here after >= before, so subtraction cannot wrap around.
+		// Keep the strict comparison: growth exactly at the limit is allowed.
+		if entry.value-previous > entry.max {
+			pass = false
+		}
+	}
+
+	return
 }
 
 func (m *metrics) print() {
