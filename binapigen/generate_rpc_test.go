@@ -14,6 +14,39 @@ import (
 	"go.fd.io/govpp/binapigen/vppapi"
 )
 
+// TestGenerateRPCOneWayStreamLifecycle runs the client produced by the generator.
+//
+// The source in testdata/oneway_test.go needs the generated message types and
+// client. It belongs to package oneway, so it cannot compile as a test of the
+// binapigen package. Keeping it in testdata lets us use it as input instead.
+//
+// We generate the messages and client in a temporary directory, copy the fixture
+// there, then run go test on those files together. Its stubs make sending and
+// closing fail separately. This checks that the generated client calls Close
+// and keeps the original send error, rather than just checking for matching text
+// in the output. No running VPP is needed, and Go removes the temporary files.
+//
+//	Small test API schema
+//	         |
+//	         v
+//	    RPC generator
+//	         |
+//	         v
+//	Temporary directory
+//	+--------------------------------+
+//	| Generated message types        |
+//	| Generated RPC client           |
+//	| Copy of testdata/oneway_test.go |
+//	+--------------------------------+
+//	         |
+//	         v
+//	      go test
+//	         |
+//	         v
+//	Stubs return send and close errors
+//	         |
+//	         v
+//	Check Close calls and original error
 func TestGenerateRPCOneWayStreamLifecycle(t *testing.T) {
 	// Test the template so regeneration cannot silently bring the leak back.
 	out := t.TempDir()
