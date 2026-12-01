@@ -146,36 +146,51 @@ func BenchmarkAPIMemory(b *testing.B) {
 	}
 }
 
+// Keep the original sampling steps so results remain comparable with old runs.
+// Report extra details only after the measurements have already been captured.
 func testAPICalls(name string, repeats uint, m *metrics, samples []namedSample, f func()) (pass bool) {
 	now := time.Now()
 
+	// The 41-character separator keeps the existing summary table layout.
 	fmt.Printf("For %d %s calls:\n\t\tMeasured\tThreshold\n%s\n", repeats, name, strings.Repeat("-", 41))
 
+	// Keep GC before the baseline. Adding GC after the workload would change
+	// what this benchmark measures and could hide temporary memory pressure.
 	runtime.GC()
 	metricsBefore := &metrics{}
 	metricsBefore.readMetrics(samples)
+
 	for i := 0; i < int(repeats); i++ {
 		f()
 	}
+
+	// Capture memory before reporting, so diagnostic output is not counted.
 	m.readMetrics(samples)
+
 	d := time.Since(now)
 	m.metricsByName[duration] = metric{value: uint64(d)}
 	m.metricsByName[msgRate] = metric{value: uint64(int(float64(repeats) / d.Seconds()))}
 
 	defer m.print()
+
 	pass = m.diff(metricsBefore)
+
+	// The summary shows totals, not the growth used by the check. Keep the
+	// raw inputs on failure so the next CI log can explain the actual cause.
 	if !pass {
-		// The summary shows totals, so include the inputs used by the check.
-		// Raw values help tell real growth from an invalid counter decrease.
 		fmt.Println("Memory check failed; raw values (bytes or object counts):")
+
 		for _, name := range m.names {
 			entry := m.metricsByName[name]
+
+			// A zero limit is disabled and cannot explain the failed check.
 			if entry.max > 0 {
 				fmt.Printf("metric=%q before=%d after=%d limit=%d\n",
 					name, metricsBefore.metricsByName[name].value, entry.value, entry.max)
 			}
 		}
 	}
+
 	return pass
 }
 
