@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"go.fd.io/govpp/adapter"
@@ -75,14 +77,21 @@ const (
 	NetworkStats_Punt      = NetworkStatsPrefix + "punt"
 )
 
+type contextStatsConnector interface {
+	ConnectContext(context.Context) error
+}
+
 type StatsConnection struct {
 	statsClient adapter.StatsAPI
 
 	maxAttempts int           // interval for reconnect attempts
 	recInterval time.Duration // maximum number of reconnect attempts
 
-	connChan chan ConnectionEvent // connection event channel
-	done     chan struct{}        // to terminate stats connection watcher
+	connChan         chan ConnectionEvent // connection event channel
+	cancel           context.CancelFunc
+	worker           sync.WaitGroup
+	connectDone      chan struct{}
+	connectSucceeded bool // result of connectLoop, readable after connectDone closes
 
 	errorStatsData *adapter.StatDir
 	nodeStatsData  *adapter.StatDir
@@ -105,7 +114,6 @@ func newStatsConnection(stats adapter.StatsAPI, attempts int, interval time.Dura
 		maxAttempts: attempts,
 		recInterval: interval,
 		connChan:    make(chan ConnectionEvent, NotificationChanBufSize),
-		done:        make(chan struct{}),
 	}
 }
 
@@ -132,31 +140,51 @@ func AsyncConnectStats(stats adapter.StatsAPI, attempts int, interval time.Durat
 	log.Debug("Connecting to stats asynchronously..")
 	c := newStatsConnection(stats, attempts, interval)
 
-	go c.connectLoop()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	c.connectDone = make(chan struct{})
+	c.worker.Go(func() {
+		defer close(c.connChan)
+		c.connectSucceeded = c.connectLoop(ctx)
+		close(c.connectDone)
+		if c.connectSucceeded && ctx.Err() == nil {
+			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Connected})
+			c.monitorSocket(ctx)
+		}
+	})
 
 	return c, c.connChan, nil
 }
 
-func (c *StatsConnection) connectLoop() {
+func (c *StatsConnection) connectLoop(ctx context.Context) bool {
 	log.Debug("Asynchronously connecting to stats..")
 	var reconnectAttempts int
 
-	// loop until connected
-	for {
-		if err := c.statsClient.Connect(); err == nil {
-			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Connected})
-			break
-		} else if reconnectAttempts < c.maxAttempts {
-			reconnectAttempts++
-			log.Warnf("connecting stats failed (attempt %d/%d): %v", reconnectAttempts, c.maxAttempts, err)
-			time.Sleep(c.recInterval)
-		} else {
+	connect := c.statsClient.Connect
+	if client, ok := c.statsClient.(contextStatsConnector); ok {
+		connect = func() error { return client.ConnectContext(ctx) }
+	}
+	for ctx.Err() == nil {
+		err := connect()
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if reconnectAttempts >= c.maxAttempts {
 			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Failed, Error: err})
-			return
+			return false
+		}
+		reconnectAttempts++
+		log.Warnf("connecting stats failed (attempt %d/%d): %v", reconnectAttempts, c.maxAttempts, err)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(c.recInterval):
 		}
 	}
-	// start monitoring stats connection state
-	go c.monitorSocket()
+	return false
 }
 
 // Disconnect disconnects from Stats API and releases all connection-related resources.
@@ -164,17 +192,32 @@ func (c *StatsConnection) Disconnect() {
 	if c == nil {
 		return
 	}
+	if c.cancel == nil {
+		c.disconnectAdapter()
+		return
+	}
+	c.cancel()
+	if _, ok := c.statsClient.(contextStatsConnector); !ok {
+		// A legacy Connect may keep blocking after Disconnect returns.
+		c.disconnectAdapter()
+		return
+	}
+	<-c.connectDone
+	if c.connectSucceeded {
+		c.disconnectAdapter() // also unblocks an in-flight heartbeat
+	}
+	c.worker.Wait()
+}
+
+func (c *StatsConnection) disconnectAdapter() {
 	if c.statsClient != nil {
 		if err := c.statsClient.Disconnect(); err != nil {
 			log.Debugf("disconnecting stats client failed: %v", err)
 		}
 	}
-	close(c.done)
 }
 
-func (c *StatsConnection) monitorSocket() {
-	defer close(c.connChan)
-
+func (c *StatsConnection) monitorSocket(ctx context.Context) {
 	var state, lastState ConnectionState
 	ticker := time.NewTicker(HealthCheckInterval)
 
@@ -197,7 +240,7 @@ func (c *StatsConnection) monitorSocket() {
 			}
 			lastState = state
 			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: state, Error: err})
-		case <-c.done:
+		case <-ctx.Done():
 			log.Debugf("health check watcher closed")
 			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Disconnected, Error: nil})
 			return
