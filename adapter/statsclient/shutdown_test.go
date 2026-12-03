@@ -153,7 +153,9 @@ func TestDisconnectDuringStatsReconnect(t *testing.T) {
 	client := NewStatsClient(path, SetSocketRetryTimeout(time.Hour))
 	result := make(chan error, 1)
 	go func() { result <- client.Connect() }()
-	listener.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	peer, err := listener.AcceptUnix()
 	if err != nil {
 		t.Fatal(err)
