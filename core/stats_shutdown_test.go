@@ -1,0 +1,190 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"go.fd.io/govpp/adapter"
+	"go.fd.io/govpp/adapter/mock"
+	"go.fd.io/govpp/api"
+)
+
+type failingStatsAdapter struct {
+	adapter.StatsAPI
+	attempts int
+}
+
+func (a *failingStatsAdapter) Connect() error {
+	a.attempts++
+	return errors.New("socket unavailable")
+}
+
+func (*failingStatsAdapter) Disconnect() error { return nil }
+
+func TestDisconnectDuringStatsRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := new(failingStatsAdapter)
+		conn, events, err := AsyncConnectStats(a, 3, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		start := time.Now()
+		conn.Disconnect()
+		if time.Since(start) != 0 || a.attempts != 1 {
+			t.Fatalf("disconnect took %v, connect attempts %d", time.Since(start), a.attempts)
+		}
+		if event, ok := <-events; ok {
+			t.Fatalf("unexpected event: %v", event)
+		}
+	})
+}
+
+// A connection may succeed just as Disconnect cancels the attempt.
+type lateStatsAdapter struct {
+	adapter.StatsAPI
+	started   chan struct{}
+	connected bool
+}
+
+func (a *lateStatsAdapter) ConnectContext(ctx context.Context) error {
+	close(a.started)
+	<-ctx.Done()
+	a.connected = true
+	return nil
+}
+
+func (a *lateStatsAdapter) Disconnect() error {
+	a.connected = false
+	return nil
+}
+
+func TestDisconnectJoinsPendingStatsConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &lateStatsAdapter{started: make(chan struct{})}
+		conn, events, err := AsyncConnectStats(a, 1, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-a.started
+		conn.Disconnect()
+		if a.connected {
+			t.Fatal("adapter still connected after disconnect")
+		}
+		if event, ok := <-events; ok {
+			t.Fatalf("unexpected event: %v", event)
+		}
+	})
+}
+
+type blockingLegacyStats struct {
+	mock.StatsAdapter
+	release chan struct{}
+}
+
+func (a *blockingLegacyStats) Connect() error {
+	<-a.release
+	return nil
+}
+
+func TestDisconnectReturnsDuringLegacyStatsConnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &blockingLegacyStats{release: make(chan struct{})}
+		conn, _, err := AsyncConnectStats(a, 1, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		conn.Disconnect()
+		close(a.release)
+	})
+}
+
+type exclusiveStatsAdapter struct {
+	mock.StatsAdapter
+	connected bool
+}
+
+func (a *exclusiveStatsAdapter) ConnectContext(context.Context) error {
+	if a.connected {
+		return errors.New("stats connection already active")
+	}
+	a.connected = true
+	return nil
+}
+
+func (a *exclusiveStatsAdapter) Disconnect() error {
+	a.connected = false
+	return nil
+}
+
+func (a *exclusiveStatsAdapter) PrepareDir(patterns ...string) (*adapter.StatDir, error) {
+	if !a.connected {
+		return nil, adapter.ErrStatsDisconnected
+	}
+	return a.StatsAdapter.PrepareDir(patterns...)
+}
+
+func TestFailedStatsConnectionLeavesActiveSessionOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := new(exclusiveStatsAdapter)
+		a.MockDir(&adapter.StatDir{})
+		first, events, err := AsyncConnectStats(a, 1, time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Disconnect()
+		if event := <-events; event.State != Connected {
+			t.Fatalf("first connection: %v", event)
+		}
+		second, events, err := AsyncConnectStats(a, 1, time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event := <-events; event.State != Failed {
+			t.Fatalf("second connection: %v", event)
+		}
+		second.Disconnect()
+		if err := first.GetSystemStats(new(api.SystemStats)); err != nil {
+			t.Fatalf("reading stats through first connection: %v", err)
+		}
+	})
+}
+
+type blockingHeartbeatStats struct {
+	adapter.StatsAPI
+	reading chan struct{}
+	stopped chan struct{}
+}
+
+func (*blockingHeartbeatStats) ConnectContext(context.Context) error { return nil }
+
+func (a *blockingHeartbeatStats) ListStats(...string) ([]adapter.StatIdentifier, error) {
+	select {
+	case <-a.reading:
+	default:
+		close(a.reading)
+	}
+	<-a.stopped
+	return nil, adapter.ErrStatsDisconnected
+}
+
+func (a *blockingHeartbeatStats) Disconnect() error {
+	close(a.stopped)
+	return nil
+}
+
+func TestDisconnectUnblocksStatsHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &blockingHeartbeatStats{reading: make(chan struct{}), stopped: make(chan struct{})}
+		conn, _, err := AsyncConnectStats(a, 1, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-a.reading
+		conn.Disconnect()
+	})
+}
