@@ -159,4 +159,4 @@ jobs:
       - name: "Run golangci"
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9; docs: https://github.com/golangci/golangci-lint-action
         with:
-          version: '2.15.0'
+          version: 'v2.15.0'
