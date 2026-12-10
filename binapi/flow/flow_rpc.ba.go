@@ -12,9 +12,16 @@ import (
 type RPCService interface {
 	FlowAdd(ctx context.Context, in *FlowAdd) (*FlowAddReply, error)
 	FlowAddV2(ctx context.Context, in *FlowAddV2) (*FlowAddV2Reply, error)
+	FlowAsyncRangeDisable(ctx context.Context, in *FlowAsyncRangeDisable) (*FlowAsyncRangeDisableReply, error)
+	FlowAsyncRangeEnable(ctx context.Context, in *FlowAsyncRangeEnable) (*FlowAsyncRangeEnableReply, error)
 	FlowDel(ctx context.Context, in *FlowDel) (*FlowDelReply, error)
 	FlowDisable(ctx context.Context, in *FlowDisable) (*FlowDisableReply, error)
+	FlowDisableV2(ctx context.Context, in *FlowDisableV2) (*FlowDisableV2Reply, error)
 	FlowEnable(ctx context.Context, in *FlowEnable) (*FlowEnableReply, error)
+	FlowTemplateAdd(ctx context.Context, in *FlowTemplateAdd) (*FlowTemplateAddReply, error)
+	FlowTemplateDel(ctx context.Context, in *FlowTemplateDel) (*FlowTemplateDelReply, error)
+	FlowTemplateDisable(ctx context.Context, in *FlowTemplateDisable) (*FlowTemplateDisableReply, error)
+	FlowTemplateEnable(ctx context.Context, in *FlowTemplateEnable) (*FlowTemplateEnableReply, error)
 }
 
 type serviceClient struct {
@@ -43,6 +50,24 @@ func (c *serviceClient) FlowAddV2(ctx context.Context, in *FlowAddV2) (*FlowAddV
 	return out, api.RetvalToVPPApiError(out.Retval)
 }
 
+func (c *serviceClient) FlowAsyncRangeDisable(ctx context.Context, in *FlowAsyncRangeDisable) (*FlowAsyncRangeDisableReply, error) {
+	out := new(FlowAsyncRangeDisableReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) FlowAsyncRangeEnable(ctx context.Context, in *FlowAsyncRangeEnable) (*FlowAsyncRangeEnableReply, error) {
+	out := new(FlowAsyncRangeEnableReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
 func (c *serviceClient) FlowDel(ctx context.Context, in *FlowDel) (*FlowDelReply, error) {
 	out := new(FlowDelReply)
 	err := c.conn.Invoke(ctx, in, out)
@@ -61,8 +86,53 @@ func (c *serviceClient) FlowDisable(ctx context.Context, in *FlowDisable) (*Flow
 	return out, api.RetvalToVPPApiError(out.Retval)
 }
 
+func (c *serviceClient) FlowDisableV2(ctx context.Context, in *FlowDisableV2) (*FlowDisableV2Reply, error) {
+	out := new(FlowDisableV2Reply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
 func (c *serviceClient) FlowEnable(ctx context.Context, in *FlowEnable) (*FlowEnableReply, error) {
 	out := new(FlowEnableReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) FlowTemplateAdd(ctx context.Context, in *FlowTemplateAdd) (*FlowTemplateAddReply, error) {
+	out := new(FlowTemplateAddReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) FlowTemplateDel(ctx context.Context, in *FlowTemplateDel) (*FlowTemplateDelReply, error) {
+	out := new(FlowTemplateDelReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) FlowTemplateDisable(ctx context.Context, in *FlowTemplateDisable) (*FlowTemplateDisableReply, error) {
+	out := new(FlowTemplateDisableReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) FlowTemplateEnable(ctx context.Context, in *FlowTemplateEnable) (*FlowTemplateEnableReply, error) {
+	out := new(FlowTemplateEnableReply)
 	err := c.conn.Invoke(ctx, in, out)
 	if err != nil {
 		return nil, err

@@ -10,8 +10,10 @@ import (
 
 // RPCService defines RPC service http_static.
 type RPCService interface {
+	HTTPStaticDisable(ctx context.Context, in *HTTPStaticDisable) (*HTTPStaticDisableReply, error)
 	HTTPStaticEnableV4(ctx context.Context, in *HTTPStaticEnableV4) (*HTTPStaticEnableV4Reply, error)
 	HTTPStaticEnableV5(ctx context.Context, in *HTTPStaticEnableV5) (*HTTPStaticEnableV5Reply, error)
+	HTTPStaticGet(ctx context.Context, in *HTTPStaticGet) (*HTTPStaticGetReply, error)
 }
 
 type serviceClient struct {
@@ -20,6 +22,15 @@ type serviceClient struct {
 
 func NewServiceClient(conn api.Connection) RPCService {
 	return &serviceClient{conn}
+}
+
+func (c *serviceClient) HTTPStaticDisable(ctx context.Context, in *HTTPStaticDisable) (*HTTPStaticDisableReply, error) {
+	out := new(HTTPStaticDisableReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
 }
 
 func (c *serviceClient) HTTPStaticEnableV4(ctx context.Context, in *HTTPStaticEnableV4) (*HTTPStaticEnableV4Reply, error) {
@@ -38,4 +49,13 @@ func (c *serviceClient) HTTPStaticEnableV5(ctx context.Context, in *HTTPStaticEn
 		return nil, err
 	}
 	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) HTTPStaticGet(ctx context.Context, in *HTTPStaticGet) (*HTTPStaticGetReply, error) {
+	out := new(HTTPStaticGetReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(int32(out.Retval))
 }
