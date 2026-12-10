@@ -44,5 +44,5 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 )
 
-// Versions v0.5.0 and older use old module path git.fd.io/govpp.git
+// Versions v0.5.0 and older use old module path git.fd.io/govpp.git (note: git.fd.io is decommissioned)
 retract [v0.1.0, v0.5.0]
