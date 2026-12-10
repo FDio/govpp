@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -31,8 +32,8 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"git.fd.io/govpp.git/adapter"
-	"git.fd.io/govpp.git/adapter/statsclient"
+	"go.fd.io/govpp/adapter"
+	"go.fd.io/govpp/adapter/statsclient"
 )
 
 func updateDir(ctx context.Context, n *fs.Inode, cl *statsclient.StatsClient, dirPath string) syscall.Errno {
@@ -48,10 +49,10 @@ func updateDir(ctx context.Context, n *fs.Inode, cl *statsclient.StatsClient, di
 
 	for _, entry := range stats.Entries {
 		localPath := strings.TrimPrefix(string(entry.Name), dirPath)
-		dirPath, base := filepath.Split(localPath)
+		entryDir, base := filepath.Split(localPath)
 
 		parent := n
-		for _, component := range strings.Split(dirPath, "/") {
+		for _, component := range strings.Split(entryDir, "/") {
 			if len(component) == 0 {
 				continue
 			}
@@ -70,16 +71,19 @@ func updateDir(ctx context.Context, n *fs.Inode, cl *statsclient.StatsClient, di
 		filename := strings.ReplaceAll(base, " ", "_")
 		child := parent.GetChild(filename)
 		if child == nil {
-			child := parent.NewPersistentInode(ctx, &statNode{client: cl, index: entry.Index}, fs.StableAttr{})
+			child := parent.NewPersistentInode(ctx, &statNode{
+				client: cl,
+				name:   string(entry.Name),
+			}, fs.StableAttr{})
 			parent.AddChild(filename, child, true)
 		}
 	}
 	return 0
 }
 
-func getCounterContent(index uint32, client *statsclient.StatsClient) (content string, status syscall.Errno) {
+func getCounterContent(name string, client *statsclient.StatsClient) (content string, status syscall.Errno) {
 	content = ""
-	statsDir, err := client.PrepareDirOnIndex(index)
+	statsDir, err := client.PrepareDir("^" + regexp.QuoteMeta(name) + "$")
 	if err != nil {
 		LogMsg(fmt.Sprintf("Dumping stats on index failed: %v\n", err))
 		return content, syscall.EAGAIN
@@ -182,7 +186,7 @@ func (dn *dirNode) Opendir(ctx context.Context) syscall.Errno {
 type statNode struct {
 	fs.Inode
 	client *statsclient.StatsClient
-	index  uint32
+	name   string
 }
 
 var _ = (fs.NodeOpener)((*statNode)(nil))
@@ -192,12 +196,17 @@ func (fh *statNode) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.Attr
 	out.Mtime = uint64(time.Now().Unix())
 	out.Atime = out.Mtime
 	out.Ctime = out.Mtime
+	content, status := getCounterContent(fh.name, fh.client)
+	if status != 0 {
+		return status
+	}
+	out.Size = uint64(len(content))
 	return 0
 }
 
 // When a file is opened, the correpsonding counter value is dumped and a file handle is created
 func (sn *statNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	content, status := getCounterContent(sn.index, sn.client)
+	content, status := getCounterContent(sn.name, sn.client)
 	if status == syscall.ENOENT {
 		_, parent := sn.Parent()
 		parent.RmChild(sn.Path(parent))
@@ -219,6 +228,9 @@ func (fh *statFH) Read(ctx context.Context, data []byte, off int64) (fuse.ReadRe
 	end := int(off) + len(data)
 	if end > len(fh.data) {
 		end = len(fh.data)
+	}
+	if off >= int64(len(fh.data)) {
+		return fuse.ReadResultData(nil), fs.OK
 	}
 	return fuse.ReadResultData(fh.data[off:end]), fs.OK
 }

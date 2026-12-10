@@ -1,29 +1,32 @@
-FROM buildpack-deps:24.04-scm
+FROM buildpack-deps:24.04-scm@sha256:f90faa09501dad2504f1a69fb3b124bb4efcf73d37d24fe812817004ec761c5c
 
 # Install gotestsum
-ARG GOTESTSUM_VERSION=1.12.0
+ARG GOTESTSUM_VERSION=1.13.0
 RUN set -eux; \
     curl -fsSL https://github.com/gotestyourself/gotestsum/releases/download/v${GOTESTSUM_VERSION}/gotestsum_${GOTESTSUM_VERSION}_linux_amd64.tar.gz -o gotestsum.tar.gz; \
+    echo "11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee  gotestsum.tar.gz" | sha256sum -c -; \
     tar -xf gotestsum.tar.gz gotestsum; \
     mv gotestsum /usr/local/bin/gotestsum; \
     rm gotestsum.tar.gz;
 
 # Install Go
-ENV GOLANG_VERSION 1.26.1
+ENV GOLANG_VERSION=1.27.5
 
 RUN set -eux; \
 	dpkgArch="$(dpkg --print-architecture)"; \
 		case "${dpkgArch##*-}" in \
-			amd64) goRelArch='linux-amd64'; ;; \
-			armhf) goRelArch='linux-armv6l'; ;; \
-			arm64) goRelArch='linux-arm64'; ;; \
+			amd64) goRelArch='linux-amd64'; goSha256='174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91'; ;; \
+			armhf) goRelArch='linux-armv6l'; goSha256='405cb7f96e3be002c3751cff0ee4ac18a64358e3bb7c4a33321e91efbaca8b66'; ;; \
+			arm64) goRelArch='linux-arm64'; goSha256='6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb'; ;; \
+			*) echo "unsupported architecture: ${dpkgArch##*-}" >&2; exit 1; ;; \
 		esac; \
  	wget -nv -O go.tgz "https://golang.org/dl/go${GOLANG_VERSION}.${goRelArch}.tar.gz"; \
+	echo "$goSha256  go.tgz" | sha256sum -c -; \
  	tar -C /usr/local -xzf go.tgz; \
  	rm go.tgz;
 
-ENV GOPATH /go
-ENV PATH $GOPATH/bin:/usr/local/go/bin:$PATH
+ENV GOPATH=/go
+ENV PATH=$GOPATH/bin:/usr/local/go/bin:$PATH
 
 RUN set -eux; \
     mkdir -p "$GOPATH/src" "$GOPATH/bin"; \
