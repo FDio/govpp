@@ -22,6 +22,7 @@ type RPCService interface {
 	SfdpSetTimeout(ctx context.Context, in *SfdpSetTimeout) (*SfdpSetTimeoutReply, error)
 	SfdpTenantAddDel(ctx context.Context, in *SfdpTenantAddDel) (*SfdpTenantAddDelReply, error)
 	SfdpTenantDump(ctx context.Context, in *SfdpTenantDump) (RPCService_SfdpTenantDumpClient, error)
+	SfdpTimeoutDump(ctx context.Context, in *SfdpTimeoutDump) (RPCService_SfdpTimeoutDumpClient, error)
 }
 
 type serviceClient struct {
@@ -211,6 +212,52 @@ func (c *serviceClient_SfdpTenantDumpClient) Recv() (*SfdpTenantDetails, error) 
 	}
 	switch m := msg.(type) {
 	case *SfdpTenantDetails:
+		return m, nil
+	case *memclnt.ControlPingReply:
+		err = c.Stream.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, io.EOF
+	default:
+		c.Stream.Close()
+		return nil, fmt.Errorf("unexpected message: %T %v", m, m)
+	}
+}
+
+func (c *serviceClient) SfdpTimeoutDump(ctx context.Context, in *SfdpTimeoutDump) (RPCService_SfdpTimeoutDumpClient, error) {
+	stream, err := c.conn.NewStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	x := &serviceClient_SfdpTimeoutDumpClient{stream}
+	if err := x.Stream.SendMsg(in); err != nil {
+		x.Stream.Close()
+		return nil, err
+	}
+	if err = x.Stream.SendMsg(&memclnt.ControlPing{}); err != nil {
+		x.Stream.Close()
+		return nil, err
+	}
+	return x, nil
+}
+
+type RPCService_SfdpTimeoutDumpClient interface {
+	Recv() (*SfdpTimeoutDetails, error)
+	api.Stream
+}
+
+type serviceClient_SfdpTimeoutDumpClient struct {
+	api.Stream
+}
+
+func (c *serviceClient_SfdpTimeoutDumpClient) Recv() (*SfdpTimeoutDetails, error) {
+	msg, err := c.Stream.RecvMsg()
+	if err != nil {
+		return nil, err
+	}
+	switch m := msg.(type) {
+	case *SfdpTimeoutDetails:
 		return m, nil
 	case *memclnt.ControlPingReply:
 		err = c.Stream.Close()
