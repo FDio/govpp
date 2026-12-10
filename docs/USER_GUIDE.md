@@ -31,7 +31,7 @@ The binary API generator's purpose is to generate Go code bindings for the VPP A
 
 #### Prerequisites
 
-- Go 1.18+ is required ([download](https://golang.org/dl))
+- Go 1.27.4+ is required ([download](https://golang.org/dl))
 
 Install binapi-generator into `$GOPATH/bin` (defaults to: `$HOME/go/bin`) using the Go toolchain:
 
@@ -398,7 +398,7 @@ $ curl http://localhost:8000/show_version
   "program": "vpe",
   "version": "23.06-rc0~71-g182d2b466",
   "build_date": "2023-02-20T07:52:13",
-  "build_directory": "/home/go/src/git.fd.io/vpp"
+  "build_directory": "/home/go/src/github.com/fdio/vpp"
 }
 ```
 
