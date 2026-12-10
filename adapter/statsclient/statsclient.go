@@ -17,6 +17,7 @@
 package statsclient
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -81,16 +82,20 @@ type StatsClient struct {
 
 	// defines the adapter connection state
 	connected uint32
-	// defines the adapter monitoring loop state
-	monitored uint32
-
-	// to quit socket monitor
-	done chan struct{}
+	// lifecycleMu protects the current session pointer.
+	lifecycleMu sync.Mutex
+	session     *statsSession
 
 	// to protect statseg access from concurrent reconnect
 	accessLock sync.RWMutex
 
 	statSegment
+}
+
+type statsSession struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
 }
 
 // Option is a StatsClient option
@@ -135,27 +140,80 @@ func NewStatsClient(socket string, options ...Option) *StatsClient {
 
 // Connect to validated VPP stats socket and start monitoring
 // socket file changes
-func (sc *StatsClient) Connect() (err error) {
-	if err := sc.waitForSocket(); err != nil {
+func (sc *StatsClient) Connect() error {
+	return sc.ConnectContext(context.Background())
+}
+
+// ConnectContext connects to the stats socket. Cancellation also interrupts
+// a socket reconnect in progress and releases the shared mapping.
+func (sc *StatsClient) ConnectContext(ctx context.Context) error {
+	sc.lifecycleMu.Lock()
+	if sc.session != nil {
+		sc.lifecycleMu.Unlock()
+		return fmt.Errorf("stats connection already active")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	session := &statsSession{cancel: cancel, done: make(chan struct{})}
+	sc.session = session
+	sc.lifecycleMu.Unlock()
+
+	if err := sc.openSegment(ctx); err != nil {
+		sc.finishSession(session)
 		return err
 	}
-	sc.done = make(chan struct{})
-	sc.accessLock.Lock()
-	defer sc.accessLock.Unlock()
-	if sc.statSegment, err = sc.connect(); err != nil {
-		return err
+
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		Log.Errorf("error starting socket monitor: %v", err)
+	} else if err := watcher.Add(filepath.Dir(sc.socket)); err != nil {
+		Log.Errorf("failed to add socket address to the watcher: %v", err)
 	}
-	sc.monitorSocket()
+	go func() {
+		defer sc.finishSession(session)
+		if watcher == nil {
+			// The mapping remains usable until the session is stopped.
+			<-ctx.Done()
+			return
+		}
+		defer watcher.Close()
+		sc.monitorSocket(ctx, watcher)
+	}()
 	return nil
 }
 
-// Disconnect from the socket, unmap shared memory and terminate
-// socket monitor
-func (sc *StatsClient) Disconnect() error {
-	if atomic.CompareAndSwapUint32(&sc.monitored, 1, 0) {
-		close(sc.done)
-	}
+func (sc *StatsClient) finishSession(session *statsSession) {
+	session.cancel()
+	session.err = sc.releaseSegment()
+	sc.lifecycleMu.Lock()
+	sc.session = nil
+	close(session.done)
+	sc.lifecycleMu.Unlock()
+}
 
+func (sc *StatsClient) openSegment(ctx context.Context) (err error) {
+	if err := sc.waitForSocket(ctx); err != nil {
+		return err
+	}
+	sc.accessLock.Lock()
+	defer sc.accessLock.Unlock()
+	sc.statSegment, err = sc.connect(ctx)
+	return err
+}
+
+// Disconnect stops the current session and waits until its mapping is released.
+func (sc *StatsClient) Disconnect() error {
+	sc.lifecycleMu.Lock()
+	session := sc.session
+	sc.lifecycleMu.Unlock()
+	if session == nil {
+		return nil
+	}
+	session.cancel()
+	<-session.done
+	return session.err
+}
+
+func (sc *StatsClient) releaseSegment() error {
 	// Without this lock, disconnect()'s munmap races any reader holding only
 	// accessLock.RLock() (DumpStats, ListStats, PrepareDir, UpdateDir): the
 	// isConnected atomic is checked, munmap runs concurrently with a read still
@@ -404,7 +462,7 @@ func clearRingBufferWindowsIn(entries []adapter.StatEntry) {
 
 // checks the socket existence and waits for it for the designated
 // time if it is not available immediately
-func (sc *StatsClient) waitForSocket() error {
+func (sc *StatsClient) waitForSocket(ctx context.Context) error {
 	if _, err := os.Stat(sc.socket); err != nil {
 		if os.IsNotExist(err) {
 			n := time.Now()
@@ -412,6 +470,8 @@ func (sc *StatsClient) waitForSocket() error {
 			timeout := time.After(sc.retryTimeout)
 			for {
 				select {
+				case <-ctx.Done():
+					return ctx.Err()
 				case <-ticker.C:
 					if _, err := os.Stat(sc.socket); err == nil {
 						return nil
@@ -430,18 +490,20 @@ func (sc *StatsClient) waitForSocket() error {
 
 // connect to the socket and map it into the memory. According to the
 // header version info, an appropriate segment handler is returned
-func (sc *StatsClient) connect() (ss statSegment, err error) {
+func (sc *StatsClient) connect(ctx context.Context) (ss statSegment, err error) {
 	addr := net.UnixAddr{
 		Net:  "unixpacket",
 		Name: sc.socket,
 	}
 	Log.Debugf("connecting to: %v", addr)
 
-	conn, err := net.DialUnix(addr.Net, nil, &addr)
+	var dialer net.Dialer
+	socket, err := dialer.DialContext(ctx, addr.Net, addr.Name)
 	if err != nil {
 		Log.Warnf("connecting to socket %s failed: %s", addr, err)
 		return nil, err
 	}
+	conn := socket.(*net.UnixConn)
 	defer func() {
 		if err := conn.Close(); err != nil {
 			Log.Warnf("closing socket failed: %v", err)
@@ -449,21 +511,11 @@ func (sc *StatsClient) connect() (ss statSegment, err error) {
 	}()
 	Log.Debugf("connected to socket")
 
-	files, err := fd.Get(conn, 1, nil)
+	file, err := receiveSegmentFile(ctx, conn)
 	if err != nil {
-		return nil, fmt.Errorf("getting file descriptor over socket failed: %v", err)
+		return nil, err
 	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("no files received over socket")
-	}
-
-	file := files[0]
-	defer func() {
-		if err := file.Close(); err != nil {
-			Log.Warnf("closing file failed: %v", err)
-		}
-	}()
-
+	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -497,18 +549,47 @@ func (sc *StatsClient) connect() (ss statSegment, err error) {
 	return ss, nil
 }
 
+func receiveSegmentFile(ctx context.Context, conn *net.UnixConn) (*os.File, error) {
+	// fd.Get blocks in recvmsg on a duplicate descriptor. Shut down the
+	// read side to interrupt that syscall on cancellation.
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(interrupted)
+		_ = conn.CloseRead()
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
+		}
+	}()
+	files, err := fd.Get(conn, 1, nil)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil || len(files) != 1 {
+		for _, file := range files {
+			_ = file.Close()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("receiving stats descriptor: %w", err)
+		}
+		return nil, fmt.Errorf("expected one stats descriptor, got %d", len(files))
+	}
+	return files[0], nil
+}
+
 // reconnect disconnects from the socket, re-validates it and
 // connects again
-func (sc *StatsClient) reconnect() (err error) {
+func (sc *StatsClient) reconnect(ctx context.Context) (err error) {
 	sc.accessLock.Lock()
 	defer sc.accessLock.Unlock()
 	if err = sc.disconnect(); err != nil {
 		return fmt.Errorf("error disconnecting socket: %v", err)
 	}
-	if err = sc.waitForSocket(); err != nil {
+	if err = sc.waitForSocket(ctx); err != nil {
 		return fmt.Errorf("error while waiting on socket: %v", err)
 	}
-	if sc.statSegment, err = sc.connect(); err != nil {
+	if sc.statSegment, err = sc.connect(ctx); err != nil {
 		return fmt.Errorf("error connecting socket: %v", err)
 	}
 	return nil
@@ -533,36 +614,20 @@ func (sc *StatsClient) disconnect() error {
 	return nil
 }
 
-func (sc *StatsClient) monitorSocket() {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		Log.Errorf("error starting socket monitor: %v", err)
-		return
-	}
-
-	atomic.StoreUint32(&sc.monitored, 1)
-
-	go func() {
-		for {
-			select {
-			case event := <-watcher.Events:
-				if event.Op == fsnotify.Remove && event.Name == sc.socket {
-					if err := sc.reconnect(); err != nil {
-						Log.Errorf("error occurred during socket reconnect: %v", err)
-					}
+func (sc *StatsClient) monitorSocket(ctx context.Context, watcher *fsnotify.Watcher) {
+	for {
+		select {
+		case event := <-watcher.Events:
+			if event.Op == fsnotify.Remove && event.Name == sc.socket {
+				if err := sc.reconnect(ctx); err != nil && ctx.Err() == nil {
+					Log.Errorf("error occurred during socket reconnect: %v", err)
 				}
-			case err := <-watcher.Errors:
-				Log.Errorf("socket monitor delivered error event: %v", err)
-			case <-sc.done:
-				err := watcher.Close()
-				Log.Debugf("socket monitor closed (error: %v)", err)
-				return
 			}
+		case err := <-watcher.Errors:
+			Log.Errorf("socket monitor delivered error event: %v", err)
+		case <-ctx.Done():
+			return
 		}
-	}()
-
-	if err := watcher.Add(filepath.Dir(sc.socket)); err != nil {
-		Log.Errorf("failed to add socket address to the watcher: %v", err)
 	}
 }
 
