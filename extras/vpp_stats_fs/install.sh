@@ -92,8 +92,8 @@ function install_go_dep() {
   if [ ! -e "go.mod" ]; then
     go mod init stats_fs
     # We require a specific govpp commit for compatibility
-    go get go.fd.io/govpp@da95997338b77811bc2ea850db393c652b3bd18e
-    go get go.fd.io/govpp/adapter/statsclient@da95997338b77811bc2ea850db393c652b3bd18e
+    go get go.fd.io/govpp@v0.13.0
+    go get go.fd.io/govpp/adapter/statsclient@v0.13.0
     go get github.com/hanwen/go-fuse/v2
   fi
 }
