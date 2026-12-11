@@ -64,6 +64,16 @@ if docker run -i --privileged \
     -w /src \
     "${imgtag}" gotestsum --raw-command -- go tool test2json -t -p integration ./test/integration.test -test.v ${args[@]:-}
 then
+	if [[ "${RUN_STATS_FS:-false}" == "true" ]]; then
+		echo "Running vpp_stats_fs runtime test"
+		docker run --rm -i --privileged \
+			-e VPP_BIN=/usr/bin/vpp \
+			-e VPPCTL=/usr/bin/vppctl \
+			-e GOFLAGS=-buildvcs=false \
+			-v "$(cd "${SCRIPT_DIR}/.." && pwd)":/src \
+			-w /src \
+			"${imgtag}" ./extras/vpp_stats_fs/test-stats-fs.sh
+	fi
 	echo >&2 "-------------------------------------------------------------"
 	echo >&2 -e " \e[32mPASSED\e[0m (took: ${SECONDS}s)"
 	echo >&2 "-------------------------------------------------------------"
