@@ -5,6 +5,10 @@
 install:
 	@./install.sh install
 
+.PHONY: check-build
+check-build:
+	@./install.sh check-build
+
 .PHONY: start
 start:
 	@./install.sh start
