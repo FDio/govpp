@@ -17,6 +17,10 @@ clean:
 help:
 	@./install.sh help
 
+.PHONY: test-stats-fs
+test-stats-fs:
+	@VPP_DIR="$(VPP_DIR)" ./test-stats-fs.sh
+
 .PHONY: force-unmount
 force-unmount:
 	@./install.sh unmount

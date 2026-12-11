@@ -3,7 +3,7 @@
 VPP stats segment FUSE filesystem
 =================================
 
-The statfs binary allows to create a FUSE filesystem to expose and to
+The stats_fs binary allows to create a FUSE filesystem to expose and to
 browse the stats segment. It relies on the Go-FUSE library and requires
 Go-VPP stats bindings to work.
 
@@ -22,7 +22,7 @@ Usage
 -----
 
 The local Makefile contains targets for all the possible interactions
-with the stats_f binary.
+with the stats_fs binary.
 
 Help
 ~~~~
@@ -41,6 +41,31 @@ Building the binary
 .. code:: bash
 
    make install
+
+Runtime test
+~~~~~~~~~~~~
+
+The runtime test starts an isolated VPP instance from ``VPP_DIR``,
+generates traffic with a packet-generator interface, mounts the stats
+filesystem, and verifies that ``/if/names`` and ``/if/rx`` match the
+interface names and rx counters reported by ``show interface``. If the VPP
+release image is missing, it is built with
+``make -C $VPP_DIR build-release``. It requires FUSE and either root
+privileges or ``user_allow_other`` enabled in ``/etc/fuse.conf``.
+
+.. code:: bash
+
+   sudo env VPP_DIR=/path/to/vpp make test-stats-fs
+
+All artifacts (``stats_fs`` binary, VPP config, sockets, ``vpp.log``,
+``vpp_stdout.log`` and ``vpp_stderr.log``) are written to
+``/tmp/test-stats-fs.<timestamp>``. The directory is removed when the test
+passes and preserved when it fails. Set ``DEBUG_STATS_FS=y`` (or ``yes``)
+to preserve it after a passing run as well:
+
+.. code:: bash
+
+   sudo env VPP_DIR=/path/to/vpp DEBUG_STATS_FS=y make test-stats-fs
 
 Start
 ~~~~~
