@@ -33,9 +33,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/hanwen/go-fuse/v2/fs"
 	"go.fd.io/govpp/adapter/statsclient"
 	"go.fd.io/govpp/core"
-	"github.com/hanwen/go-fuse/v2/fs"
 )
 
 func LogMsg(msg string) {
@@ -46,9 +46,11 @@ func LogMsg(msg string) {
 func main() {
 	syslogger, err := syslog.New(syslog.LOG_ERR|syslog.LOG_DAEMON, "statsfs")
 	if err != nil {
-		log.Fatalln(err)
+		log.Printf("syslog unavailable; logging to stderr: %v", err)
+	} else {
+		defer syslogger.Close()
+		log.SetOutput(syslogger)
 	}
-	log.SetOutput(syslogger)
 
 	statsSocket := flag.String("socket", statsclient.DefaultSocketName, "Path to VPP stats socket")
 	debug := flag.Bool("debug", false, "print debugging messages.")
