@@ -129,6 +129,10 @@ jobs:
       - name: "Go Test"
         run: gotestsum --format testname --jsonfile test.json -- -race ./...
 
+      - name: "Test vpp_stats_fs"
+        run: go test -race ./vpp_stats_fs
+        working-directory: extras
+
       - name: "Test results"
         if: always()
         uses: guyarb/golang-test-annotations@96fc379b171c49932041d6c789e73331a7bdeec1 # v0.9.0
