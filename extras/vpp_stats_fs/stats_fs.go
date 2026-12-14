@@ -196,6 +196,12 @@ func (fh *statNode) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.Attr
 	out.Mtime = uint64(time.Now().Unix())
 	out.Atime = out.Mtime
 	out.Ctime = out.Mtime
+	// Reads from an open file handle use the snapshot captured by Open. Keep
+	// Getattr consistent with that snapshot instead of reporting the live size.
+	if opened, ok := f.(*statFH); ok {
+		out.Size = uint64(len(opened.data))
+		return 0
+	}
 	content, status := getCounterContent(fh.name, fh.client)
 	if status != 0 {
 		return status
