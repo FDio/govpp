@@ -15,6 +15,15 @@ when the corresponding file is opened (as for /proc/interrupts).
 Directories update their contents on epoch changes so that new counters
 get added to the filesystem.
 
+If a counter is also a directory prefix (for example, ``/foo`` and
+``/foo/bar``), the directory keeps its name and the counter is exposed
+as ``/foo.value``. If that filename is already occupied, a numeric
+suffix is added, such as ``/foo.value.1``.
+
+If replacing spaces with underscores makes two counter basenames identical,
+the counter whose basename already matches the filename keeps that path.
+The other counter uses the same ``.value`` suffix scheme.
+
 The script ``install.sh`` is responsible for building and installing
 the filesystem.
 

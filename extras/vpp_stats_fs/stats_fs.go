@@ -25,6 +25,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -43,17 +44,37 @@ func updateDir(ctx context.Context, n *fs.Inode, cl *statsclient.StatsClient, di
 		return syscall.EAGAIN
 	}
 
-	n.Operations().(*dirNode).epoch = stats.Epoch
+	return populateDir(ctx, n, cl, stats, dirPath)
+}
 
+// populateDir builds directories before files because a counter can also be a
+// prefix of another counter. Preserve such values as <name>.value alongside the
+// directory, adding a numeric suffix if that filename is already occupied.
+func populateDir(ctx context.Context, n *fs.Inode, cl *statsclient.StatsClient, stats *adapter.StatDir, dirPath string) syscall.Errno {
+	n.Operations().(*dirNode).epoch = stats.Epoch
 	n.RmAllChildren()
 
+	type counterFile struct {
+		parent   *fs.Inode
+		filename string
+		statName string
+	}
+	var files []counterFile
+	prefix := strings.TrimSuffix(dirPath, "/") + "/"
 	for _, entry := range stats.Entries {
-		localPath := strings.TrimPrefix(string(entry.Name), dirPath)
-		entryDir, base := filepath.Split(localPath)
-
+		name := string(entry.Name)
+		// PrepareDir uses a regular expression and can also match the directory
+		// itself or sibling prefixes. Only populate descendants of this directory.
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		entryDir, base := filepath.Split(strings.TrimPrefix(name, prefix))
+		if base == "" {
+			continue
+		}
 		parent := n
 		for _, component := range strings.Split(entryDir, "/") {
-			if len(component) == 0 {
+			if component == "" {
 				continue
 			}
 			child := parent.GetChild(component)
@@ -61,22 +82,42 @@ func updateDir(ctx context.Context, n *fs.Inode, cl *statsclient.StatsClient, di
 				child = parent.NewInode(ctx, &dirNode{client: cl, epoch: stats.Epoch},
 					fs.StableAttr{Mode: fuse.S_IFDIR})
 				parent.AddChild(component, child, true)
-			} else {
-				child.Operations().(*dirNode).epoch = stats.Epoch
 			}
-
 			parent = child
 		}
+		files = append(files, counterFile{parent: parent, filename: strings.ReplaceAll(base, " ", "_"), statName: name})
+	}
 
-		filename := strings.ReplaceAll(base, " ", "_")
-		child := parent.GetChild(filename)
-		if child == nil {
-			child := parent.NewPersistentInode(ctx, &statNode{
-				client: cl,
-				name:   string(entry.Name),
-			}, fs.StableAttr{})
-			parent.AddChild(filename, child, true)
+	// Prefer literal basenames over space-normalized names, then sort by stat
+	// name so collision resolution does not depend on VPP's stats index order.
+	sort.Slice(files, func(i, j int) bool {
+		iLiteral := files[i].filename == filepath.Base(files[i].statName)
+		jLiteral := files[j].filename == filepath.Base(files[j].statName)
+		if iLiteral != jLiteral {
+			return iLiteral
 		}
+		return files[i].statName < files[j].statName
+	})
+	addFile := func(file counterFile, filename string) {
+		child := file.parent.NewPersistentInode(ctx, &statNode{client: cl, name: file.statName}, fs.StableAttr{})
+		file.parent.AddChild(filename, child, false)
+	}
+	var collisions []counterFile
+	for _, file := range files {
+		if file.parent.GetChild(file.filename) == nil {
+			addFile(file, file.filename)
+		} else {
+			collisions = append(collisions, file)
+		}
+	}
+	// Reserve original filenames before assigning aliases so that native
+	// counters named <name>.value (or <name>.value.N) remain accessible.
+	for _, file := range collisions {
+		filename := file.filename + ".value"
+		for suffix := 1; file.parent.GetChild(filename) != nil; suffix++ {
+			filename = fmt.Sprintf("%s.value.%d", file.filename, suffix)
+		}
+		addFile(file, filename)
 	}
 	return 0
 }
