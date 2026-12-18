@@ -33,7 +33,9 @@ import (
 
 var apiNum = flag.Uint("api-num", 0, "Custom number API to test")
 
-// metric names
+// The benchmark and its tests must use the same comparison rules.
+// Keep the helpers with the benchmark; unit tests use this same package.
+// Shared labels also keep the measured values and their limits linked by name.
 const (
 	totalAlloc = "Total alloc"
 	memFreed   = "Memory freed"
@@ -159,24 +161,52 @@ func BenchmarkAPIMemory(b *testing.B) {
 	}
 }
 
+// Keep the original sampling steps so results remain comparable with old runs.
+// Report extra details only after the measurements have already been captured.
 func testAPICalls(name string, repeats uint, m *metrics, samples []namedSample, f func()) (pass bool) {
 	now := time.Now()
 
+	// The 41-character separator keeps the existing summary table layout.
 	fmt.Printf("For %d %s calls:\n\t\tMeasured\tThreshold\n%s\n", repeats, name, strings.Repeat("-", 41))
 
+	// Keep GC before the baseline. Adding GC after the workload would change
+	// what this benchmark measures and could hide temporary memory pressure.
 	runtime.GC()
 	metricsBefore := &metrics{}
 	metricsBefore.readMetrics(samples)
+
 	for i := 0; i < int(repeats); i++ {
 		f()
 	}
+
+	// Capture memory before reporting, so diagnostic output is not counted.
 	m.readMetrics(samples)
+
 	d := time.Since(now)
 	m.metricsByName[duration] = metric{value: uint64(d)}
 	m.metricsByName[msgRate] = metric{value: uint64(int(float64(repeats) / d.Seconds()))}
 
 	defer m.print()
-	return m.diff(metricsBefore)
+
+	pass = m.diff(metricsBefore)
+
+	// The summary shows totals, not the growth used by the check. Keep the
+	// raw inputs on failure so the next CI log can explain the actual cause.
+	if !pass {
+		fmt.Println("Memory check failed; raw values (bytes or object counts):")
+
+		for _, name := range m.names {
+			entry := m.metricsByName[name]
+
+			// A zero limit is disabled and cannot explain the failed check.
+			if entry.max > 0 {
+				fmt.Printf("metric=%q before=%d after=%d limit=%d\n",
+					name, metricsBefore.metricsByName[name].value, entry.value, entry.max)
+			}
+		}
+	}
+
+	return pass
 }
 
 type namedSample struct {
@@ -184,13 +214,13 @@ type namedSample struct {
 	sample runtimeMetrics.Sample
 }
 
+// Keep the raw value so a failure report can show the original measurement.
 type metric struct {
 	value uint64
-	max   uint64
+	max   uint64 // Zero disables the limit, as in the original benchmark.
 }
 
-// memMetrics is a list of metrics relevant to the memory test. Metrics suffixed with 'Max' can be pre-defined
-// to serve as test criteria (these are not filled during 'readMetrics()').
+// metrics holds the benchmark snapshots and optional growth limits.
 type metrics struct {
 	names         []string
 	metricsByName map[string]metric
@@ -218,15 +248,40 @@ func (m *metrics) readMetrics(namedSamples []namedSample) {
 	m.metricsByName[heapAlloc] = metric{value: heapAllocVal, max: m.metricsByName[heapAlloc].max}
 }
 
-// compares metrics with another metric snapshot taken earlier. Calculates difference between those
-// and for selected metrics evaluates pass/fail criteria
+// diff checks growth since the baseline, not the total process memory.
+// A release by GC must not look like huge growth after unsigned subtraction.
+// The snapshots stay unchanged so later reports can explain a failure.
 func (m *metrics) diff(before *metrics) (pass bool) {
 	pass = true
+
 	for name, entry := range m.metricsByName {
-		if entry.max > 0 && entry.value-before.metricsByName[name].value > entry.max {
+
+		// Do not introduce checks for metrics that have no configured limit.
+		if entry.max == 0 {
+			continue
+		}
+
+		previous := before.metricsByName[name].value
+
+		if entry.value < previous {
+
+			// GC can lower live heap and object counts. A fall alone must not
+			// fail the check. Other counters cannot undo past allocations,
+			// so accepting their decrease would hide invalid measurements.
+			if name != heapAlloc && name != objRemain {
+				pass = false
+			}
+
+			continue
+		}
+
+		// Here after >= before, so subtraction cannot wrap around.
+		// Keep the strict comparison: growth exactly at the limit is allowed.
+		if entry.value-previous > entry.max {
 			pass = false
 		}
 	}
+
 	return
 }
 
