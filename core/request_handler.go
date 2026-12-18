@@ -49,7 +49,7 @@ func (c *Connection) watchRequests(ch *Channel) {
 				seqNum: req.seqNum,
 				err:    fmt.Errorf("unable to process request: %w", err),
 			}); err != nil {
-				c.logger.Errorf("unable to send reply request: %w", err)
+				c.logger.Errorf("unable to send reply request: %v", err)
 			}
 		}
 	}
@@ -243,9 +243,8 @@ func (c *Connection) msgCallback(msgID uint16, data []byte) {
 	}
 	c.traceLock.Unlock()
 
-	if log.Level >= logrus.DebugLevel { // for performance reasons - logrus does some processing even if debugs are disabled
+	if c.logger.Logger.IsLevelEnabled(logrus.DebugLevel) {
 		if !decoded {
-			decoded = true
 			msg = reflect.New(reflect.TypeOf(msg).Elem()).Interface().(api.Message)
 			if err = c.codec.DecodeMsg(data, msg); err != nil {
 				newLog(msg, context, chanID, seqNum, isMulti).Debugf("Unable to decode message: %v", err)
@@ -265,13 +264,10 @@ func (c *Connection) msgCallback(msgID uint16, data []byte) {
 	ch, ok := c.channels[chanID]
 	c.channelsLock.RUnlock()
 	if !ok {
-		if !decoded {
-			msg = reflect.New(reflect.TypeOf(msg).Elem()).Interface().(api.Message)
-			if err = c.codec.DecodeMsg(data, msg); err != nil {
-				newLog(msg, context, chanID, seqNum, isMulti).Debugf("Unable to decode message: %v", err)
-			}
+		// Replies can arrive after the caller closes a stream.
+		if c.logger.Logger.IsLevelEnabled(logrus.WarnLevel) {
+			newLog(msg, context, chanID, seqNum, isMulti).Warn("Channel ID not known, ignoring the message")
 		}
-		c.logger.Errorf("Channel ID not known, ignoring the message: %T %+v", msg, msg)
 		return
 	}
 

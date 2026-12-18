@@ -104,7 +104,7 @@ var (
 
 // Connection represents a shared memory connection to VPP via vppAdapter.
 type Connection struct {
-	logger logrus.Ext1FieldLogger
+	logger *logrus.Entry
 	connId uint64 // connection ID
 
 	vppClient adapter.VppAPI // VPP binary API client
