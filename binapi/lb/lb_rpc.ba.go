@@ -14,12 +14,16 @@ import (
 // RPCService defines RPC service lb.
 type RPCService interface {
 	LbAddDelAs(ctx context.Context, in *LbAddDelAs) (*LbAddDelAsReply, error)
+	LbAddDelAsV2(ctx context.Context, in *LbAddDelAsV2) (*LbAddDelAsV2Reply, error)
 	LbAddDelIntfNat4(ctx context.Context, in *LbAddDelIntfNat4) (*LbAddDelIntfNat4Reply, error)
 	LbAddDelIntfNat6(ctx context.Context, in *LbAddDelIntfNat6) (*LbAddDelIntfNat6Reply, error)
 	LbAddDelVip(ctx context.Context, in *LbAddDelVip) (*LbAddDelVipReply, error)
 	LbAddDelVipV2(ctx context.Context, in *LbAddDelVipV2) (*LbAddDelVipV2Reply, error)
 	LbAsDump(ctx context.Context, in *LbAsDump) (RPCService_LbAsDumpClient, error)
+	LbAsSetWeight(ctx context.Context, in *LbAsSetWeight) (*LbAsSetWeightReply, error)
+	LbAsV2Dump(ctx context.Context, in *LbAsV2Dump) (RPCService_LbAsV2DumpClient, error)
 	LbConf(ctx context.Context, in *LbConf) (*LbConfReply, error)
+	LbConfGet(ctx context.Context, in *LbConfGet) (*LbConfGetReply, error)
 	LbFlushVip(ctx context.Context, in *LbFlushVip) (*LbFlushVipReply, error)
 	LbVipDump(ctx context.Context, in *LbVipDump) (RPCService_LbVipDumpClient, error)
 }
@@ -34,6 +38,15 @@ func NewServiceClient(conn api.Connection) RPCService {
 
 func (c *serviceClient) LbAddDelAs(ctx context.Context, in *LbAddDelAs) (*LbAddDelAsReply, error) {
 	out := new(LbAddDelAsReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) LbAddDelAsV2(ctx context.Context, in *LbAddDelAsV2) (*LbAddDelAsV2Reply, error) {
+	out := new(LbAddDelAsV2Reply)
 	err := c.conn.Invoke(ctx, in, out)
 	if err != nil {
 		return nil, err
@@ -123,8 +136,72 @@ func (c *serviceClient_LbAsDumpClient) Recv() (*LbAsDetails, error) {
 	}
 }
 
+func (c *serviceClient) LbAsSetWeight(ctx context.Context, in *LbAsSetWeight) (*LbAsSetWeightReply, error) {
+	out := new(LbAsSetWeightReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) LbAsV2Dump(ctx context.Context, in *LbAsV2Dump) (RPCService_LbAsV2DumpClient, error) {
+	stream, err := c.conn.NewStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	x := &serviceClient_LbAsV2DumpClient{stream}
+	if err := x.Stream.SendMsg(in); err != nil {
+		x.Stream.Close()
+		return nil, err
+	}
+	if err = x.Stream.SendMsg(&memclnt.ControlPing{}); err != nil {
+		x.Stream.Close()
+		return nil, err
+	}
+	return x, nil
+}
+
+type RPCService_LbAsV2DumpClient interface {
+	Recv() (*LbAsV2Details, error)
+	api.Stream
+}
+
+type serviceClient_LbAsV2DumpClient struct {
+	api.Stream
+}
+
+func (c *serviceClient_LbAsV2DumpClient) Recv() (*LbAsV2Details, error) {
+	msg, err := c.Stream.RecvMsg()
+	if err != nil {
+		return nil, err
+	}
+	switch m := msg.(type) {
+	case *LbAsV2Details:
+		return m, nil
+	case *memclnt.ControlPingReply:
+		err = c.Stream.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, io.EOF
+	default:
+		c.Stream.Close()
+		return nil, fmt.Errorf("unexpected message: %T %v", m, m)
+	}
+}
+
 func (c *serviceClient) LbConf(ctx context.Context, in *LbConf) (*LbConfReply, error) {
 	out := new(LbConfReply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) LbConfGet(ctx context.Context, in *LbConfGet) (*LbConfGetReply, error) {
+	out := new(LbConfGetReply)
 	err := c.conn.Invoke(ctx, in, out)
 	if err != nil {
 		return nil, err

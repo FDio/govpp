@@ -11,6 +11,7 @@ import (
 // RPCService defines RPC service af_xdp.
 type RPCService interface {
 	AfXdpCreateV3(ctx context.Context, in *AfXdpCreateV3) (*AfXdpCreateV3Reply, error)
+	AfXdpCreateV4(ctx context.Context, in *AfXdpCreateV4) (*AfXdpCreateV4Reply, error)
 	AfXdpDelete(ctx context.Context, in *AfXdpDelete) (*AfXdpDeleteReply, error)
 }
 
@@ -24,6 +25,15 @@ func NewServiceClient(conn api.Connection) RPCService {
 
 func (c *serviceClient) AfXdpCreateV3(ctx context.Context, in *AfXdpCreateV3) (*AfXdpCreateV3Reply, error) {
 	out := new(AfXdpCreateV3Reply)
+	err := c.conn.Invoke(ctx, in, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, api.RetvalToVPPApiError(out.Retval)
+}
+
+func (c *serviceClient) AfXdpCreateV4(ctx context.Context, in *AfXdpCreateV4) (*AfXdpCreateV4Reply, error) {
+	out := new(AfXdpCreateV4Reply)
 	err := c.conn.Invoke(ctx, in, out)
 	if err != nil {
 		return nil, err
