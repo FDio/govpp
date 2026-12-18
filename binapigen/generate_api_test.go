@@ -128,6 +128,42 @@ func TestAddress(t *testing.T) {
 	Expect(addr.GetIP4()).To(Equal(ip_types.IP4Address{192, 168, 1, 1}))
 }
 
+func TestGenerateEnumSignedValues(t *testing.T) {
+	RegisterTestingT(t)
+
+	apiFile := vppapi.File{
+		Name: "enum_test",
+		CRC:  "0x0",
+		EnumTypes: []vppapi.EnumType{
+			{
+				Name: "enum_i32",
+				Type: I32,
+				Entries: []vppapi.EnumEntry{{
+					Name:  "ENUM_I32_ERR",
+					Value: 4294967290,
+				}},
+			},
+			{
+				Name: "enum_u32",
+				Type: U32,
+				Entries: []vppapi.EnumEntry{{
+					Name:  "ENUM_U32_ERR",
+					Value: 4294967290,
+				}},
+			},
+		},
+	}
+	input := &vppapi.VppInput{Schema: vppapi.Schema{Files: []vppapi.File{apiFile}}}
+	gen, err := New(Options{NoVersionInfo: true}, input)
+	Expect(err).ShouldNot(HaveOccurred())
+
+	content, err := GenerateAPI(gen, gen.Files[0]).Content()
+	Expect(err).ShouldNot(HaveOccurred())
+
+	Expect(string(content)).To(ContainSubstring("ENUM_I32_ERR EnumI32 = -6"))
+	Expect(string(content)).To(ContainSubstring("ENUM_U32_ERR EnumU32 = 4294967290"))
+}
+
 /*func TestGetContext(t *testing.T) {
 	RegisterTestingT(t)
 	outDir := "test_output_directory"
