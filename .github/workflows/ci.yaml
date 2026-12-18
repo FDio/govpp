@@ -135,6 +135,57 @@ jobs:
         with:
           test-results: test.json
 
+  extras:
+    name: "Build and test extras module"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: "Setup Go"
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: "Check extras module dependencies"
+        run: go mod tidy -diff
+        working-directory: extras
+
+      - name: "Build pure-Go extras packages"
+        run: go build -v ./gomemif/... ./vpp_if_stats ./vpp_stats_fs
+        working-directory: extras
+
+      - name: "Test vpp_if_stats"
+        run: go test -race ./vpp_if_stats
+        working-directory: extras
+
+  vpp-stats-fs:
+    name: "Build vpp_stats_fs installer module"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: "Setup Go"
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: "Check build script syntax"
+        run: |
+          for script in extras/vpp_stats_fs/install.sh extras/vpp_stats_fs/test-stats-fs.sh extras/test/run_integration.sh test/run_integration.sh test/run_memory_benchmark.sh; do
+            bash -n "$script" || exit $?
+          done
+
+      - name: "Build standalone installer module"
+        run: make -C extras/vpp_stats_fs check-build
+
   golangci:
     name: "GolangCI"
     strategy:
