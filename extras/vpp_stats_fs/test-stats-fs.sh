@@ -4,18 +4,23 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 VPP_DIR=${VPP_DIR:-}
-VPP_BIN="${VPP_DIR}/build-root/install-vpp-native/vpp/bin/vpp"
-VPPCTL="${VPP_DIR}/build-root/install-vpp-native/vpp/bin/vppctl"
+VPP_BIN=${VPP_BIN:-}
+VPPCTL=${VPPCTL:-}
+
+if [[ -n "${VPP_DIR}" ]]; then
+  VPP_BIN=${VPP_BIN:-"${VPP_DIR}/build-root/install-vpp-native/vpp/bin/vpp"}
+  VPPCTL=${VPPCTL:-"${VPP_DIR}/build-root/install-vpp-native/vpp/bin/vppctl"}
+fi
 
 print_error() {
   echo "ERROR: $*" >&2
 }
 
-if [[ -z "${VPP_DIR}" ]]; then
-  print_error "VPP_DIR must point to a VPP source tree"
+if [[ -z "${VPP_BIN}" || -z "${VPPCTL}" ]]; then
+  print_error "set VPP_DIR to a VPP source tree or provide both VPP_BIN and VPPCTL"
   exit 1
 fi
-if [[ ! -x "${VPP_BIN}" ]]; then
+if [[ -n "${VPP_DIR}" && ! -x "${VPP_BIN}" ]]; then
   echo "VPP release image not found; building it with make -C ${VPP_DIR} build-release"
   if ! make -C "${VPP_DIR}" build-release; then
     print_error "failed to build the VPP release image in ${VPP_DIR}"

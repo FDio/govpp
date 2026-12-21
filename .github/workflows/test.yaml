@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VPP_REPO: ${{ matrix.version }}
+      RUN_STATS_FS: true
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +38,6 @@ jobs:
           - '2610'
           - '2606'
           - '2602'
-          - '2510'
 
     steps:
       - name: "Checkout"

@@ -183,10 +183,17 @@ func genEnum(g *GenFile, enum *Enum) {
 	g.P("type ", enum.GoName, " ", gotype)
 	g.P()
 
+	retype := func(value uint32) int64 {
+		if enum.Type == I32 {
+			return int64(int32(value))
+		}
+		return int64(value)
+	}
+
 	// generate enum entries
 	g.P("const (")
 	for _, entry := range enum.Entries {
-		g.P(entry.Name, " ", enum.GoName, " = ", entry.Value)
+		g.P(entry.Name, " ", enum.GoName, " = ", retype(entry.Value))
 	}
 	g.P(")")
 	g.P()
@@ -195,12 +202,12 @@ func genEnum(g *GenFile, enum *Enum) {
 	g.P("var (")
 	g.P(enum.GoName, "_name = map[", gotype, "]string{")
 	for _, entry := range enum.Entries {
-		g.P(entry.Value, ": ", strconv.Quote(entry.Name), ",")
+		g.P(retype(entry.Value), ": ", strconv.Quote(entry.Name), ",")
 	}
 	g.P("}")
 	g.P(enum.GoName, "_value = map[string]", gotype, "{")
 	for _, entry := range enum.Entries {
-		g.P(strconv.Quote(entry.Name), ": ", entry.Value, ",")
+		g.P(strconv.Quote(entry.Name), ": ", retype(entry.Value), ",")
 	}
 	g.P("}")
 	g.P(")")

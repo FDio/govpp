@@ -115,6 +115,9 @@ func (c *serviceClient) MemclntReadTimeout(ctx context.Context, in *MemclntReadT
 	}
 	err = stream.SendMsg(in)
 	if err != nil {
+		// Release the channel ID; the caller cannot access this stream.
+		stream.Close()
+		// Keep the send error even if cleanup fails.
 		return err
 	}
 	err = stream.Close()
@@ -131,6 +134,9 @@ func (c *serviceClient) MemclntRxThreadSuspend(ctx context.Context, in *MemclntR
 	}
 	err = stream.SendMsg(in)
 	if err != nil {
+		// Release the channel ID; the caller cannot access this stream.
+		stream.Close()
+		// Keep the send error even if cleanup fails.
 		return err
 	}
 	err = stream.Close()
@@ -156,6 +162,9 @@ func (c *serviceClient) RxThreadExit(ctx context.Context, in *RxThreadExit) erro
 	}
 	err = stream.SendMsg(in)
 	if err != nil {
+		// Release the channel ID; the caller cannot access this stream.
+		stream.Close()
+		// Keep the send error even if cleanup fails.
 		return err
 	}
 	err = stream.Close()
@@ -199,6 +208,9 @@ func (c *serviceClient) TracePluginMsgIds(ctx context.Context, in *TracePluginMs
 	}
 	err = stream.SendMsg(in)
 	if err != nil {
+		// Release the channel ID; the caller cannot access this stream.
+		stream.Close()
+		// Keep the send error even if cleanup fails.
 		return err
 	}
 	err = stream.Close()

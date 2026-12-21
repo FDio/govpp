@@ -91,12 +91,23 @@ function install_go_dep() {
 
   if [ ! -e "go.mod" ]; then
     go mod init stats_fs
-    # We require a specific govpp commit for compatibility
+    # Keep the standalone installer in sync with the extras module.
     go get go.fd.io/govpp@v0.13.0
-    go get go.fd.io/govpp/adapter/statsclient@v0.13.0
     go get github.com/hanwen/go-fuse/v2
+    go mod tidy
   fi
 }
+
+function check_build() (
+  local check_dir
+  check_dir=$(mktemp -d)
+  trap 'rm -rf -- "$check_dir"' EXIT
+
+  cp "${STATS_FS_DIR}"/*.go "${check_dir}/"
+  cd "${check_dir}"
+  install_go_dep
+  go build -v
+)
 
 # Resolve stats_fs dependencies and builds the binary
 function build_statfs() {
@@ -257,6 +268,9 @@ function resolve_option() {
     ;;
   "install")
     install_statfs
+    ;;
+  "check-build")
+    check_build
     ;;
   "clean")
     cleanup
