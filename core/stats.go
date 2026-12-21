@@ -90,6 +90,7 @@ type StatsConnection struct {
 	connChan         chan ConnectionEvent // connection event channel
 	cancel           context.CancelFunc
 	worker           sync.WaitGroup
+	disconnectOnce   sync.Once
 	connectDone      chan struct{}
 	connectSucceeded bool // result of connectLoop, readable after connectDone closes
 
@@ -147,10 +148,17 @@ func AsyncConnectStats(stats adapter.StatsAPI, attempts int, interval time.Durat
 		defer close(c.connChan)
 		c.connectSucceeded = c.connectLoop(ctx)
 		close(c.connectDone)
-		if c.connectSucceeded && ctx.Err() == nil {
-			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Connected})
-			c.monitorSocket(ctx)
+		if !c.connectSucceeded {
+			return
 		}
+		if ctx.Err() != nil {
+			// Disconnect may have returned while a legacy Connect was blocked.
+			c.disconnectAdapter()
+			return
+		}
+
+		c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Connected})
+		c.monitorSocket(ctx)
 	})
 
 	return c, c.connChan, nil
@@ -197,24 +205,33 @@ func (c *StatsConnection) Disconnect() {
 		return
 	}
 	c.cancel()
-	if _, ok := c.statsClient.(contextStatsConnector); !ok {
-		// A legacy Connect may keep blocking after Disconnect returns.
-		c.disconnectAdapter()
-		return
+	_, cancellable := c.statsClient.(contextStatsConnector)
+	if cancellable {
+		<-c.connectDone
+	} else {
+		select {
+		case <-c.connectDone:
+		default:
+			// The worker will clean up a late success.
+			return
+		}
 	}
-	<-c.connectDone
 	if c.connectSucceeded {
 		c.disconnectAdapter() // also unblocks an in-flight heartbeat
 	}
-	c.worker.Wait()
+	if cancellable {
+		c.worker.Wait()
+	}
 }
 
 func (c *StatsConnection) disconnectAdapter() {
-	if c.statsClient != nil {
-		if err := c.statsClient.Disconnect(); err != nil {
-			log.Debugf("disconnecting stats client failed: %v", err)
+	c.disconnectOnce.Do(func() {
+		if c.statsClient != nil {
+			if err := c.statsClient.Disconnect(); err != nil {
+				log.Debugf("disconnecting stats client failed: %v", err)
+			}
 		}
-	}
+	})
 }
 
 func (c *StatsConnection) monitorSocket(ctx context.Context) {

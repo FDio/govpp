@@ -82,24 +82,37 @@ func TestDisconnectJoinsPendingStatsConnection(t *testing.T) {
 
 type blockingLegacyStats struct {
 	mock.StatsAdapter
-	release chan struct{}
+	release   chan struct{}
+	connected bool
 }
 
 func (a *blockingLegacyStats) Connect() error {
 	<-a.release
+	a.connected = true
+	return nil
+}
+
+func (a *blockingLegacyStats) Disconnect() error {
+	a.connected = false
 	return nil
 }
 
 func TestDisconnectReturnsDuringLegacyStatsConnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := &blockingLegacyStats{release: make(chan struct{})}
-		conn, _, err := AsyncConnectStats(a, 1, time.Hour)
+		conn, events, err := AsyncConnectStats(a, 1, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
 		conn.Disconnect()
 		close(a.release)
+		if event, ok := <-events; ok {
+			t.Fatalf("unexpected event: %v", event)
+		}
+		if a.connected {
+			t.Fatal("late legacy connection left open")
+		}
 	})
 }
 
@@ -150,6 +163,32 @@ func TestFailedStatsConnectionLeavesActiveSessionOpen(t *testing.T) {
 		second.Disconnect()
 		if err := first.GetSystemStats(new(api.SystemStats)); err != nil {
 			t.Fatalf("reading stats through first connection: %v", err)
+		}
+	})
+}
+
+func TestRepeatedDisconnectLeavesReplacementOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := new(exclusiveStatsAdapter)
+		connect := func() *StatsConnection {
+			t.Helper()
+			conn, events, err := AsyncConnectStats(a, 1, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event, ok := <-events; !ok || event.State != Connected {
+				t.Fatalf("expected connected event, got %v (open: %v)", event, ok)
+			}
+			return conn
+		}
+		first := connect()
+		first.Disconnect()
+		second := connect()
+		defer second.Disconnect()
+
+		first.Disconnect()
+		if !a.connected {
+			t.Fatal("repeated disconnect closed replacement connection")
 		}
 	})
 }
