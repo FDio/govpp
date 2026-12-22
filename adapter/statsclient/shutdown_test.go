@@ -136,9 +136,8 @@ func TestDisconnectDuringStatsHandshake(t *testing.T) {
 	}
 }
 
-func TestDisconnectDuringStatsReconnect(t *testing.T) {
-	listener := listenStatsSocket(t)
-	path := listener.Addr().String()
+func connectStatsSegment(t *testing.T, listener *net.UnixListener, connect func() error) {
+	t.Helper()
 	file, err := os.CreateTemp(t.TempDir(), "segment")
 	if err != nil {
 		t.Fatal(err)
@@ -150,9 +149,8 @@ func TestDisconnectDuringStatsReconnect(t *testing.T) {
 	if _, err := file.WriteAt([]byte{2}, 0); err != nil {
 		t.Fatal(err)
 	}
-	client := NewStatsClient(path, SetSocketRetryTimeout(time.Hour))
 	result := make(chan error, 1)
-	go func() { result <- client.Connect() }()
+	go func() { result <- connect() }()
 	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -164,9 +162,49 @@ func TestDisconnectDuringStatsReconnect(t *testing.T) {
 	if err := fd.Put(peer, file); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-result; err != nil {
+	if err := awaitStatsResult(t, result); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCancelAfterConnectKeepsStatsMonitorRunning(t *testing.T) {
+	listener := listenStatsSocket(t)
+	addr := listener.Addr().(*net.UnixAddr)
+	client := NewStatsClient(addr.Name)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	connectStatsSegment(t, listener, func() error { return client.ConnectContext(ctx) })
+	cancel()
+	t.Cleanup(func() {
+		if err := client.Disconnect(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	// A VPP restart must still trigger a reconnect after the dial context expires.
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := net.ListenUnix("unixpacket", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	if err := replacement.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := replacement.AcceptUnix()
+	if err != nil {
+		t.Fatalf("no reconnect after canceling the dial context: %v", err)
+	}
+	defer peer.Close()
+}
+
+func TestDisconnectDuringStatsReconnect(t *testing.T) {
+	listener := listenStatsSocket(t)
+	path := listener.Addr().String()
+	client := NewStatsClient(path, SetSocketRetryTimeout(time.Hour))
+	connectStatsSegment(t, listener, client.Connect)
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +215,7 @@ func TestDisconnectDuringStatsReconnect(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	result := make(chan error, 1)
 	go func() { result <- client.Disconnect() }()
 	select {
 	case err := <-result:

@@ -77,6 +77,8 @@ const (
 	NetworkStats_Punt      = NetworkStatsPrefix + "punt"
 )
 
+// The context controls only the connection attempt. After a successful
+// ConnectContext, the adapter stays active until Disconnect is called.
 type contextStatsConnector interface {
 	ConnectContext(context.Context) error
 }
@@ -118,9 +120,11 @@ func newStatsConnection(stats adapter.StatsAPI, attempts int, interval time.Dura
 	}
 }
 
-// ConnectStats connects to Stats API using specified adapter and returns a connection handle.
-// This call blocks until it is either connected, or an error occurs.
-// Only one connection attempt will be performed.
+// ConnectStats makes one blocking attempt to connect to the VPP stats socket.
+//
+// The returned [StatsConnection] manages the connection. Use the adapter
+// for low-level stats queries and [StatsConnection.Disconnect] to close
+// the connection.
 func ConnectStats(stats adapter.StatsAPI) (*StatsConnection, error) {
 	log.Debug("Connecting to stats..")
 	c := newStatsConnection(stats, DefaultMaxReconnectAttempts, DefaultReconnectInterval)
@@ -133,10 +137,13 @@ func ConnectStats(stats adapter.StatsAPI) (*StatsConnection, error) {
 	return c, nil
 }
 
-// AsyncConnectStats  connects to the VPP stats socket asynchronously and returns the connection
-// handle with state channel. The call is non-blocking and the caller is expected to watch ConnectionEvent
-// values from the channel and wait for connect/disconnect events. Connection loop tries to reconnect the
-// socket in case the session was disconnected.
+// AsyncConnectStats starts connecting to the VPP stats socket and returns
+// immediately. Wait for a [Connected] event before reading stats.
+//
+// The returned [StatsConnection] manages the connection from the first
+// attempt. Call [StatsConnection.Disconnect] to cancel a pending attempt
+// or close an established connection. Once connected, you can also query
+// the adapter directly.
 func AsyncConnectStats(stats adapter.StatsAPI, attempts int, interval time.Duration) (*StatsConnection, chan ConnectionEvent, error) {
 	log.Debug("Connecting to stats asynchronously..")
 	c := newStatsConnection(stats, attempts, interval)
@@ -195,7 +202,14 @@ func (c *StatsConnection) connectLoop(ctx context.Context) bool {
 	return false
 }
 
-// Disconnect disconnects from Stats API and releases all connection-related resources.
+// Disconnect stops connection attempts and closes the stats connection.
+// With the built-in stats client, it waits for the worker to exit and the
+// shared memory mapping to be released.
+//
+// If an adapter lacks ConnectContext, Disconnect may return while Connect
+// is still blocked. The worker closes any connection that succeeds later.
+// In that case, wait for the event channel returned by [AsyncConnectStats]
+// to close before reusing the adapter.
 func (c *StatsConnection) Disconnect() {
 	if c == nil {
 		return

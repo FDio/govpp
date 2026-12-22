@@ -194,12 +194,11 @@ func TestRepeatedDisconnectLeavesReplacementOpen(t *testing.T) {
 }
 
 type blockingHeartbeatStats struct {
-	adapter.StatsAPI
+	exclusiveStatsAdapter
 	reading chan struct{}
 	stopped chan struct{}
+	release chan struct{}
 }
-
-func (*blockingHeartbeatStats) ConnectContext(context.Context) error { return nil }
 
 func (a *blockingHeartbeatStats) ListStats(...string) ([]adapter.StatIdentifier, error) {
 	select {
@@ -208,12 +207,20 @@ func (a *blockingHeartbeatStats) ListStats(...string) ([]adapter.StatIdentifier,
 		close(a.reading)
 	}
 	<-a.stopped
+	if a.release != nil {
+		<-a.release
+	}
 	return nil, adapter.ErrStatsDisconnected
 }
 
 func (a *blockingHeartbeatStats) Disconnect() error {
-	close(a.stopped)
-	return nil
+	err := a.exclusiveStatsAdapter.Disconnect()
+	select {
+	case <-a.stopped:
+	default:
+		close(a.stopped)
+	}
+	return err
 }
 
 func TestDisconnectUnblocksStatsHeartbeat(t *testing.T) {
@@ -225,5 +232,46 @@ func TestDisconnectUnblocksStatsHeartbeat(t *testing.T) {
 		}
 		<-a.reading
 		conn.Disconnect()
+	})
+}
+
+func TestDisconnectLeavesConcurrentReplacementOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &blockingHeartbeatStats{
+			reading: make(chan struct{}),
+			stopped: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		first, _, err := AsyncConnectStats(a, 1, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-a.reading
+		done := make(chan struct{})
+		go func() {
+			first.Disconnect()
+			close(done)
+		}()
+		<-a.stopped
+		select {
+		case <-done:
+			t.Fatal("disconnect returned before the heartbeat finished")
+		default:
+		}
+
+		// The adapter has been released, but the old worker is still in ListStats.
+		second, events, err := AsyncConnectStats(a, 1, time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.Disconnect()
+		if event := <-events; event.State != Connected {
+			t.Fatalf("replacement connection: %v", event)
+		}
+		close(a.release)
+		<-done
+		if !a.connected {
+			t.Fatal("first disconnect closed the replacement connection")
+		}
 	})
 }

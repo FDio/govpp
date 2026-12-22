@@ -144,20 +144,27 @@ func (sc *StatsClient) Connect() error {
 	return sc.ConnectContext(context.Background())
 }
 
-// ConnectContext connects to the stats socket. Cancellation also interrupts
-// a socket reconnect in progress and releases the shared mapping.
+// ConnectContext connects to the stats socket using ctx for the initial
+// connection only. Once connected, canceling ctx has no effect on the
+// session or subsequent reconnects. Call Disconnect to stop the client.
 func (sc *StatsClient) ConnectContext(ctx context.Context) error {
 	sc.lifecycleMu.Lock()
 	if sc.session != nil {
 		sc.lifecycleMu.Unlock()
 		return fmt.Errorf("stats connection already active")
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	sessionCtx, cancel := context.WithCancel(context.Background())
 	session := &statsSession{cancel: cancel, done: make(chan struct{})}
 	sc.session = session
 	sc.lifecycleMu.Unlock()
 
-	if err := sc.openSegment(ctx); err != nil {
+	// Either the caller or Disconnect can interrupt the initial handshake.
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stop := context.AfterFunc(sessionCtx, cancelDial)
+	err := sc.openSegment(dialCtx)
+	stop()
+	cancelDial()
+	if err != nil {
 		sc.finishSession(session)
 		return err
 	}
@@ -172,11 +179,11 @@ func (sc *StatsClient) ConnectContext(ctx context.Context) error {
 		defer sc.finishSession(session)
 		if watcher == nil {
 			// The mapping remains usable until the session is stopped.
-			<-ctx.Done()
+			<-sessionCtx.Done()
 			return
 		}
 		defer watcher.Close()
-		sc.monitorSocket(ctx, watcher)
+		sc.monitorSocket(sessionCtx, watcher)
 	}()
 	return nil
 }

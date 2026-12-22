@@ -463,16 +463,18 @@ Supported options to customize the connection parameters.
 * `SetSocketRetryPeriod` - specifies a **time period between retries**
 * `SetSocketRetryTimeout` - specifies a **timeout duration for retry**
 
-The stats connection can be done synchronously or asynchronously (as for the binary API socket).
+Both `core.ConnectStats` and `core.AsyncConnectStats` return a `StatsConnection` that manages the connection
+lifecycle. Use `statsConn.Disconnect()` to close the connection. You can use `statsClient` directly for
+low-level stats queries.
 
 The synchronous connection:
 
 ```go
 statsConn, err = core.ConnectStats(statsClient)
 if err != nil {
-   // handle error
+   return err
 }
-defer c.Disconnect()
+defer statsConn.Disconnect()
 ```
 
 The asynchronous connection:
@@ -480,14 +482,19 @@ The asynchronous connection:
 ```go
 statsConn, statsChan, err = core.AsyncConnectStats(statsClient, attemptNum, interval)
 if err != nil {
-   // handle error
-}
-e := <-statsChan
-if e.State != core.Connected {
-   // handle error
+   return err
 }
 defer statsConn.Disconnect()
+
+e, ok := <-statsChan
+if !ok || e.State != core.Connected {
+   return fmt.Errorf("stats connection failed: %v", e)
+}
 ```
+
+You can also call `statsConn.Disconnect()` while waiting for the first connection.
+With the built-in client, you can reuse `statsClient` once `statsConn.Disconnect()` returns.
+For adapters without `ConnectContext`, wait for `statsChan` to close as well.
 
 The asynchronous connection comes with additional parameters `attemptNum` and `interval` defining the number of
 reconnection attempts, and an interval (in seconds) between those attempts.
@@ -508,32 +515,37 @@ if err := statsConn.GetNodeStats(nodeStats); err != nil {
 
 ### Low-level stats API connection
 
-The `StatsProvider` is considered the "high-level" API with easy access to VPP stats, but it might be restricted in
-certain cases. Using the stats client directly is the solution. The stats client implements the `StatsAPI`, the kind of
-low-level API with broader options for managing stats.
-
-In any case, make sure the stats client is connected.
-The example above created the new stats client and used the GoVPP core method to connect, giving access to both,
-the `statsClient` (low-level API) and the `statsConn` (high-level API).
+The stats client implements `StatsAPI`. If you connected through `core`, you can use the same client
+for low-level queries such as `ListStats`.
 
 ```go
 statsClient = statsclient.NewStatsClient(socket, options...)
-statsConn, err = core.ConnectStats(statsClient) // or core.AsyncConnectStats(statsClient, attemptNum, interval)
-   // handle error
+statsConn, err = core.ConnectStats(statsClient)
+if err != nil {
+   return err
 }
 defer statsConn.Disconnect()
+
+list, err := statsClient.ListStats(patterns...)
+if err != nil {
+   return err
+}
+// Use list.
 ```
 
-If you do not need the `statsConn` instance and just use the low-level API, you must connect anyway. Either by ignoring
-the instance, or calling the connect method directly.
+You can also use `statsClient` on its own. Call `statsClient.Connect()` to open the connection and
+`statsClient.Disconnect()` to close it.
 
 ```go
 statsClient = statsclient.NewStatsClient(socket, options...)
-err = statsClient.Connect()
-// handle error
+if err := statsClient.Connect(); err != nil {
+   return err
 }
 defer statsClient.Disconnect()
 ```
+
+To set a deadline or cancel the initial connection attempt, use `statsClient.ConnectContext(ctx)`.
+Once connected, canceling `ctx` leaves the session and automatic reconnects active.
 
 ### Low-level stats API usage
 
