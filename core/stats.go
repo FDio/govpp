@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"go.fd.io/govpp/adapter"
@@ -75,14 +77,24 @@ const (
 	NetworkStats_Punt      = NetworkStatsPrefix + "punt"
 )
 
+// The context controls only the connection attempt. After a successful
+// ConnectContext, the adapter stays active until Disconnect is called.
+type contextStatsConnector interface {
+	ConnectContext(context.Context) error
+}
+
 type StatsConnection struct {
 	statsClient adapter.StatsAPI
 
 	maxAttempts int           // interval for reconnect attempts
 	recInterval time.Duration // maximum number of reconnect attempts
 
-	connChan chan ConnectionEvent // connection event channel
-	done     chan struct{}        // to terminate stats connection watcher
+	connChan         chan ConnectionEvent // connection event channel
+	cancel           context.CancelFunc
+	worker           sync.WaitGroup
+	disconnectOnce   sync.Once
+	connectDone      chan struct{}
+	connectSucceeded bool // result of connectLoop, readable after connectDone closes
 
 	errorStatsData *adapter.StatDir
 	nodeStatsData  *adapter.StatDir
@@ -105,13 +117,14 @@ func newStatsConnection(stats adapter.StatsAPI, attempts int, interval time.Dura
 		maxAttempts: attempts,
 		recInterval: interval,
 		connChan:    make(chan ConnectionEvent, NotificationChanBufSize),
-		done:        make(chan struct{}),
 	}
 }
 
-// ConnectStats connects to Stats API using specified adapter and returns a connection handle.
-// This call blocks until it is either connected, or an error occurs.
-// Only one connection attempt will be performed.
+// ConnectStats makes one blocking attempt to connect to the VPP stats socket.
+//
+// The returned [StatsConnection] manages the connection. Use the adapter
+// for low-level stats queries and [StatsConnection.Disconnect] to close
+// the connection.
 func ConnectStats(stats adapter.StatsAPI) (*StatsConnection, error) {
 	log.Debug("Connecting to stats..")
 	c := newStatsConnection(stats, DefaultMaxReconnectAttempts, DefaultReconnectInterval)
@@ -124,57 +137,118 @@ func ConnectStats(stats adapter.StatsAPI) (*StatsConnection, error) {
 	return c, nil
 }
 
-// AsyncConnectStats  connects to the VPP stats socket asynchronously and returns the connection
-// handle with state channel. The call is non-blocking and the caller is expected to watch ConnectionEvent
-// values from the channel and wait for connect/disconnect events. Connection loop tries to reconnect the
-// socket in case the session was disconnected.
+// AsyncConnectStats starts connecting to the VPP stats socket and returns
+// immediately. Wait for a [Connected] event before reading stats.
+//
+// The returned [StatsConnection] manages the connection from the first
+// attempt. Call [StatsConnection.Disconnect] to cancel a pending attempt
+// or close an established connection. Once connected, you can also query
+// the adapter directly.
 func AsyncConnectStats(stats adapter.StatsAPI, attempts int, interval time.Duration) (*StatsConnection, chan ConnectionEvent, error) {
 	log.Debug("Connecting to stats asynchronously..")
 	c := newStatsConnection(stats, attempts, interval)
 
-	go c.connectLoop()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	c.connectDone = make(chan struct{})
+	c.worker.Go(func() {
+		defer close(c.connChan)
+		c.connectSucceeded = c.connectLoop(ctx)
+		close(c.connectDone)
+		if !c.connectSucceeded {
+			return
+		}
+		if ctx.Err() != nil {
+			// Disconnect may have returned while a legacy Connect was blocked.
+			c.disconnectAdapter()
+			return
+		}
+
+		c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Connected})
+		c.monitorSocket(ctx)
+	})
 
 	return c, c.connChan, nil
 }
 
-func (c *StatsConnection) connectLoop() {
+func (c *StatsConnection) connectLoop(ctx context.Context) bool {
 	log.Debug("Asynchronously connecting to stats..")
 	var reconnectAttempts int
 
-	// loop until connected
-	for {
-		if err := c.statsClient.Connect(); err == nil {
-			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Connected})
-			break
-		} else if reconnectAttempts < c.maxAttempts {
-			reconnectAttempts++
-			log.Warnf("connecting stats failed (attempt %d/%d): %v", reconnectAttempts, c.maxAttempts, err)
-			time.Sleep(c.recInterval)
-		} else {
+	connect := c.statsClient.Connect
+	if client, ok := c.statsClient.(contextStatsConnector); ok {
+		connect = func() error { return client.ConnectContext(ctx) }
+	}
+	for ctx.Err() == nil {
+		err := connect()
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if reconnectAttempts >= c.maxAttempts {
 			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Failed, Error: err})
-			return
+			return false
+		}
+		reconnectAttempts++
+		log.Warnf("connecting stats failed (attempt %d/%d): %v", reconnectAttempts, c.maxAttempts, err)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(c.recInterval):
 		}
 	}
-	// start monitoring stats connection state
-	go c.monitorSocket()
+	return false
 }
 
-// Disconnect disconnects from Stats API and releases all connection-related resources.
+// Disconnect stops connection attempts and closes the stats connection.
+// With the built-in stats client, it waits for the worker to exit and the
+// shared memory mapping to be released.
+//
+// If an adapter lacks ConnectContext, Disconnect may return while Connect
+// is still blocked. The worker closes any connection that succeeds later.
+// In that case, wait for the event channel returned by [AsyncConnectStats]
+// to close before reusing the adapter.
 func (c *StatsConnection) Disconnect() {
 	if c == nil {
 		return
 	}
-	if c.statsClient != nil {
-		if err := c.statsClient.Disconnect(); err != nil {
-			log.Debugf("disconnecting stats client failed: %v", err)
+	if c.cancel == nil {
+		c.disconnectAdapter()
+		return
+	}
+	c.cancel()
+	_, cancellable := c.statsClient.(contextStatsConnector)
+	if cancellable {
+		<-c.connectDone
+	} else {
+		select {
+		case <-c.connectDone:
+		default:
+			// The worker will clean up a late success.
+			return
 		}
 	}
-	close(c.done)
+	if c.connectSucceeded {
+		c.disconnectAdapter() // also unblocks an in-flight heartbeat
+	}
+	if cancellable {
+		c.worker.Wait()
+	}
 }
 
-func (c *StatsConnection) monitorSocket() {
-	defer close(c.connChan)
+func (c *StatsConnection) disconnectAdapter() {
+	c.disconnectOnce.Do(func() {
+		if c.statsClient != nil {
+			if err := c.statsClient.Disconnect(); err != nil {
+				log.Debugf("disconnecting stats client failed: %v", err)
+			}
+		}
+	})
+}
 
+func (c *StatsConnection) monitorSocket(ctx context.Context) {
 	var state, lastState ConnectionState
 	ticker := time.NewTicker(HealthCheckInterval)
 
@@ -197,7 +271,7 @@ func (c *StatsConnection) monitorSocket() {
 			}
 			lastState = state
 			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: state, Error: err})
-		case <-c.done:
+		case <-ctx.Done():
 			log.Debugf("health check watcher closed")
 			c.sendStatsConnEvent(ConnectionEvent{Timestamp: time.Now(), State: Disconnected, Error: nil})
 			return
